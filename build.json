@@ -1,0 +1,21 @@
+{
+  "AppName": "Container Theme Picker",
+  "EntryScript": "src\\Container-Theme-Picker.ps1",
+  "Icon": "assets\\Container-Theme-Picker.ico",
+  "Side": "Home",
+  "Description": "PowerShell/WPF tool for setting the theme.park theme of every themed container in a Docker Compose file, and Jellyfin, in one go",
+  "RequireAdmin": false,
+  "Release": {
+    "Files": {
+      "Container-Theme-Picker.ps1": "src\\Container-Theme-Picker.ps1",
+      "New-ContainerThemePickerShortcut.ps1": "src\\New-ContainerThemePickerShortcut.ps1",
+      "Container Theme Picker.cmd": "release\\Container Theme Picker.cmd",
+      "assets\\Container-Theme-Picker.ico": "assets\\Container-Theme-Picker.ico",
+      "assets\\Container-Theme-Picker.png": "assets\\Container-Theme-Picker.png",
+      "README.md": "README.md",
+      "CHANGELOG.md": "CHANGELOG.md",
+      "LICENSE": "LICENSE"
+    },
+    "Shortcut": "New-ContainerThemePickerShortcut.ps1"
+  }
+}
