@@ -1567,7 +1567,7 @@ $script:Styles = @'
 # ---------------------------------------------------------------------------
 $script:MessageXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        SizeToContent="Height" Width="640" ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        SizeToContent="Height" Width="760" ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
         FontFamily="Segoe UI" FontSize="14" Background="{Card}" Foreground="{Ink}">
   <Window.Resources>
 STYLES
@@ -1616,7 +1616,7 @@ $script:AboutXaml = @'
   <Window.Resources>
 STYLES
   </Window.Resources>
-  <StackPanel Margin="24" MaxWidth="640">
+  <StackPanel Margin="24" Width="760">
     <StackPanel Orientation="Horizontal">
       <Image x:Name="AboutLogo" Width="64" Height="64" Margin="0,0,16,0" RenderOptions.BitmapScalingMode="HighQuality"/>
       <StackPanel VerticalAlignment="Center">
@@ -1790,7 +1790,7 @@ function Show-Help {
     param([string]$Topic = 'Getting started', $Owner = $script:Window)
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="1100" Height="880" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Width="1300" Height="1040" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
         FontFamily="Segoe UI" FontSize="14.5" Background="{Card}" Foreground="{Ink}">
   <Window.Resources>
 STYLES
@@ -1872,7 +1872,7 @@ function Get-BoxPath([string]$Text) {
 function Show-Settings {
     $x = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="860" SizeToContent="Height" MinWidth="720" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Width="1010" SizeToContent="Height" MinWidth="850" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
         FontFamily="Segoe UI" FontSize="14" Background="{Card}" Foreground="{Ink}">
   <Window.Resources>
 STYLES
@@ -2359,7 +2359,7 @@ function New-ThemePreview($Look, [string]$Name, [string]$AppName = 'Radarr') {
 # ---------------------------------------------------------------------------
 $mainXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="1560" Height="1000" MinWidth="1200" MinHeight="760" WindowStartupLocation="CenterScreen"
+        Width="1840" Height="1180" MinWidth="1420" MinHeight="900" WindowStartupLocation="CenterScreen"
         FontFamily="Segoe UI" FontSize="14" Background="{Page}" Foreground="{Ink}">
   <Window.Resources>
 STYLES
@@ -3193,8 +3193,11 @@ try {
     $ui.LstApps.ItemsSource = $script:Rows
 
     # Where the window was last (kept on screen).
-    if ($script:Settings.Window -match '^(-?\d+),(-?\d+),(\d+),(\d+),([01])$') {
+    if ($script:Settings.Window -match '^(-?\d+),(-?\d+),(\d+),(\d+),([01])(,2)?$') {
         $l = [double]$Matches[1]; $t = [double]$Matches[2]; $wd = [double]$Matches[3]; $ht = [double]$Matches[4]
+        if (-not $Matches[6]) { $wd = [Math]::Max($wd, $window.Width); $ht = [Math]::Max($ht, $window.Height) }   # saved before the bigger window: grow once
+        $l = [Math]::Max([Windows.SystemParameters]::VirtualScreenLeft, [Math]::Min($l, [Windows.SystemParameters]::VirtualScreenLeft + [Windows.SystemParameters]::VirtualScreenWidth - $wd))
+        $t = [Math]::Max([Windows.SystemParameters]::VirtualScreenTop, [Math]::Min($t, [Windows.SystemParameters]::VirtualScreenTop + [Windows.SystemParameters]::VirtualScreenHeight - $ht))
         $vl = [Windows.SystemParameters]::VirtualScreenLeft; $vt = [Windows.SystemParameters]::VirtualScreenTop
         $vw = [Windows.SystemParameters]::VirtualScreenWidth; $vh = [Windows.SystemParameters]::VirtualScreenHeight
         if ($wd -ge $window.MinWidth -and $ht -ge $window.MinHeight -and $l + 100 -lt $vl + $vw -and $t + 50 -lt $vt + $vh -and $l + $wd -gt $vl + 100 -and $t -ge $vt - 10) {
@@ -3281,7 +3284,7 @@ try {
             }
             $b = $window.RestoreBounds
             if ($b.Width -gt 0 -and $b.Height -gt 0 -and -not [double]::IsInfinity($b.Width)) {
-                $script:Settings.Window = '{0},{1},{2},{3},{4}' -f [int]$b.Left, [int]$b.Top, [int]$b.Width, [int]$b.Height, $(if ($window.WindowState -eq 'Maximized') { 1 } else { 0 })
+                $script:Settings.Window = '{0},{1},{2},{3},{4},2' -f [int]$b.Left, [int]$b.Top, [int]$b.Width, [int]$b.Height, $(if ($window.WindowState -eq 'Maximized') { 1 } else { 0 })
             }
             Save-AppSetting
             $script:Timer.Stop()
