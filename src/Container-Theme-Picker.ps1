@@ -47,7 +47,7 @@ $ErrorActionPreference = 'Stop'
 # The version lives here and in CHANGELOG.md; Build.cmd stops if they disagree.
 # Two-digit minor: 1.00, 1.01 ... 1.10. The release folder is "Container Theme Picker v<version>".
 $script:AppName     = 'Container Theme Picker'
-$script:AppVersion  = '1.00'
+$script:AppVersion  = '1.01'
 $script:Description = 'PowerShell/WPF tool for setting the theme.park theme of every themed container in a Docker Compose file, and Jellyfin, in one go'
 $script:Copyright   = 'Copyright (c) 2026 Jason Rhodes'
 $script:RepoUrl     = 'https://github.com/jason4bury/Container-Theme-Picker'
@@ -106,6 +106,12 @@ $script:WebPageSec  = 30   # bigger pages
 $script:CssStart   = '/* theme.park - set by Container Theme Picker. Lines between these two comments are replaced when you pick a theme. */'
 $script:CssEnd     = '/* theme.park - end */'
 $script:HotioTarget = '/etc/cont-init.d/98-themepark'
+# Which Docker every docker command talks to: '' (this PC), a docker context name, or a host such as
+# ssh://admin@192.168.1.10:22. Set from Settings; background jobs are handed it, so don't overwrite it here.
+if (-not (Get-Variable -Name DockerHost -Scope Script -ErrorAction SilentlyContinue)) { $script:DockerHost = '' }
+# Host folders that only exist on a NAS or Linux box (Synology, QNAP, Unraid): a compose file using them
+# must never be started on this PC's Docker.
+$script:HostOnlyPathPattern = '^/(volume\d+|volumeUSB\d+|share|mnt/user|mnt/disk\d+)/'
 
 # Used when theme.park can't be reached and nothing is cached yet (theme.park's list, December 2026).
 $script:BuiltInThemes = @(
@@ -421,7 +427,7 @@ function Read-ComposeFile([string]$Path) {
         if ($svcIndent -lt 0) { $svcIndent = $ind }
         if ($ind -eq $svcIndent) {
             if ($line -match '^\s*([A-Za-z0-9._-]+)\s*:\s*(#.*)?$') {
-                $cur = [pscustomobject]@{ Name = $Matches[1]; Line = $i; Image = ''; ContainerName = ''; Env = (New-Object System.Collections.Generic.List[object]); Volumes = (New-Object System.Collections.Generic.List[object]); EnvLine = -1; EnvStyle = 'list'; EnvItemIndent = ''; EnvFile = $false; LastLine = $i }
+                $cur = [pscustomobject]@{ Name = $Matches[1]; Line = $i; Image = ''; ContainerName = ''; Env = (New-Object System.Collections.Generic.List[object]); Volumes = (New-Object System.Collections.Generic.List[object]); EnvLine = -1; EnvStyle = 'list'; EnvItemIndent = ''; EnvFile = $false; LastLine = $i; Duplicates = (New-Object System.Collections.Generic.List[string]) }
                 $services.Add($cur)
                 $section = ''; $keyIndent = -1
             }
@@ -459,7 +465,12 @@ function Read-ComposeFile([string]$Path) {
                 $item = [pscustomobject]@{ Key = $k; Value = $s.Value; Line = $i; Style = 'map'; Quote = $s.Quote; Comment = $s.Comment; Pad = $pad }
                 $cur.EnvStyle = 'map'
             }
-            if ($item) { $item.Key = $item.Key.Trim(); $cur.Env.Add($item); $cur.EnvItemIndent = $item.Pad }
+            if ($item) {
+                $item.Key = $item.Key.Trim()
+                # The same key twice (two DOCKER_MODS lines): docker compose uses only the last one.
+                if ((@($cur.Env | Where-Object { $_.Key -ceq $item.Key }).Count) -and -not $cur.Duplicates.Contains($item.Key)) { $cur.Duplicates.Add($item.Key) }
+                $cur.Env.Add($item); $cur.EnvItemIndent = $item.Pad
+            }
             continue
         }
         if ($section -eq 'vol') {
@@ -486,8 +497,10 @@ function Read-ComposeFile([string]$Path) {
 }
 
 function Get-EnvItem($Service, [string]$Key) {
-    foreach ($e in $Service.Env) { if ($e.Key -ceq $Key) { return $e } }
-    return $null
+    <# The environment line for Key. When a key is there twice, the last one: it's the one docker compose uses. #>
+    $found = $null
+    foreach ($e in $Service.Env) { if ($e.Key -ceq $Key) { $found = $e } }
+    return $found
 }
 
 function Format-ComposeEnvLine($Item, [string]$Value) {
@@ -572,6 +585,7 @@ function Get-ThemedServices {
             Community = ($comm -and (Resolve-ComposeText ([string]$comm.Value) $Vars) -match '^(?i:true|1|yes)$')
             AddonRaw = $(if ($addon) { [string]$addon.Value } else { '' }); Addons = @($(if ($addon) { (Resolve-ComposeText ([string]$addon.Value) $Vars) -split '\|' | ForEach-Object { $_.Trim() } | Where-Object { $_ } }))
             ScriptPath = $scriptPath; ContainerName = $s.ContainerName; Image = $s.Image; EnvFileUsed = $s.EnvFile
+            Duplicates = @($s.Duplicates)
         })
     }
     return $out
@@ -1150,11 +1164,103 @@ function Compare-ScriptText([byte[]]$A, [byte[]]$B) {
 }
 
 # --- Docker -------------------------------------------------------------------
+function Get-DockerHostArgs([string]$DockerOn) {
+    <# docker's own options for "Docker on": none for this PC, -H for an address (ssh://, tcp://, npipe://,
+       unix://), --context for a context name. They go before the command (docker -H ssh://... compose up). #>
+    $d = ([string]$DockerOn).Trim()
+    if (-not $d) { return @() }
+    if ($d -match '^[A-Za-z][A-Za-z0-9+.-]*://') { return @('-H', $d) }
+    return @('--context', $d)
+}
+
+function Get-DockerLabel([string]$DockerOn) {
+    <# "Docker on" in words, for messages. #>
+    $d = ([string]$DockerOn).Trim()
+    if (-not $d) { return "this PC's Docker" }
+    if ($d -match '^ssh://(?:[^@/]+@)?([^:/]+)') { return "the Docker on $($Matches[1]) (over SSH)" }
+    if ($d -match '^[A-Za-z][A-Za-z0-9+.-]*://') { return "the Docker at $d" }
+    return "the Docker context ""$d"""
+}
+
+function ConvertFrom-PathMapText([string]$Text) {
+    <# "NAS folder = PC folder" pairs, one per line or separated by ; (such as /volume1/homes/me = J:\).
+       Longest NAS folder first, so the most exact one wins. #>
+    $maps = New-Object System.Collections.Generic.List[object]
+    foreach ($part in ([string]$Text -split '[;\r\n]+')) {
+        $p = $part.Trim()
+        if (-not $p) { continue }
+        $eq = $p.IndexOf('=')
+        if ($eq -lt 1) { continue }
+        $remote = $p.Substring(0, $eq).Trim().Trim('"').TrimEnd('/')
+        $local = $p.Substring($eq + 1).Trim().Trim('"').TrimEnd('\', '/')
+        if (-not $remote.StartsWith('/') -or -not $local) { continue }
+        $maps.Add([pscustomobject]@{ Remote = $remote; Local = $local })
+    }
+    return @($maps | Sort-Object { $_.Remote.Length } -Descending)
+}
+
+function Convert-HostPath([string]$Path, $Maps) {
+    <# A path on the Docker machine (/volume1/homes/me/themes/x) as this PC sees it (J:\themes\x), using the
+       path mappings. A path no mapping covers comes back as it is. #>
+    if (-not $Path -or -not $Path.StartsWith('/')) { return $Path }
+    foreach ($m in @($Maps)) {
+        if (-not $m -or -not $m.Remote -or -not $m.Local) { continue }   # no mappings comes in as $null
+        if ($Path -ceq $m.Remote -or $Path.StartsWith($m.Remote + '/', [StringComparison]::Ordinal)) {
+            $rest = $Path.Substring($m.Remote.Length).TrimStart('/')
+            $local = $m.Local
+            if ($local -match '^[A-Za-z]:$') { $local += '\' }
+            if (-not $rest) { return $local }
+            return (Join-Path $local ($rest -replace '/', '\'))
+        }
+    }
+    return $Path
+}
+
+function Get-HostOnlyPaths($Compose, [hashtable]$Vars, [string[]]$Services) {
+    <# "service: path" for every volume of the given services (all, if none given) whose host folder only
+       exists on a NAS or Linux box (/volume1/..., /share/..., /mnt/user/...). #>
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($s in $Compose.Services) {
+        if ($Services -and $Services.Count -and $s.Name -notin $Services) { continue }
+        foreach ($v in $s.Volumes) {
+            $src = Resolve-ComposeText $v.Source $Vars
+            if ($src -match $script:HostOnlyPathPattern) { $out.Add("$($s.Name): $src") }
+        }
+    }
+    return @($out)
+}
+
+function Test-RecreateSafe {
+    <# Whether recreating these services on the chosen Docker is safe. Refuses (Refuse = the reason) when
+       Docker can't be asked, when none of them exist in the project on that Docker (recreating would make
+       new copies there instead of changing yours), or when Docker on is this PC and the compose file uses
+       NAS-only host folders. Missing lists the ones that would be made new. #>
+    param([string]$Project, [string[]]$Services, $States, [string]$DockerOn, [string[]]$HostOnlyPaths)
+    $label = Get-DockerLabel $DockerOn
+    $r = [pscustomobject]@{ Refuse = ''; Missing = @() }
+    $onThisPc = ([string]$DockerOn).Trim() -match '^$|^(default|desktop-linux|desktop-windows)$|^npipe://'
+    if ($onThisPc -and @($HostOnlyPaths).Count) {
+        $r.Refuse = "Nothing was recreated. Docker on is this PC ($(if (([string]$DockerOn).Trim()) { $DockerOn.Trim() } else { 'blank' })), but the compose file uses folders that only exist on your NAS ($(@($HostOnlyPaths)[0])$(if (@($HostOnlyPaths).Count -gt 1) { " and $(@($HostOnlyPaths).Count - 1) more" })). Recreating here would make new, broken copies of your apps on this PC. In Settings, set Docker on to your NAS (such as ssh://user@nas:22)."
+        return $r
+    }
+    if ($null -eq $States) { $r.Refuse = "Nothing was recreated: $label couldn't be asked which containers it runs. Check Settings > Docker on (Test)."; return $r }
+    $missing = @($Services | Where-Object { -not $States.ContainsKey($_) })
+    $r.Missing = $missing
+    if ($missing.Count -eq @($Services).Count) {
+        $r.Refuse = "Nothing was recreated: $label has no containers in the project ""$Project"" for $(if ($missing.Count -eq 1) { $missing[0] } else { 'these apps' }). Recreating would make new copies there instead of changing the ones you run. Check Settings > Docker on and the project name."
+    }
+    return $r
+}
+
 function Invoke-Docker {
-    <# Runs docker with the given arguments and a time limit. Returns @{ Code; Out; Err }. #>
-    param([string[]]$Arguments, [int]$TimeoutSec = 20)
+    <# Runs docker with the given arguments and a time limit, on the Docker that Settings > Docker on names
+       (or -DockerOn). Returns @{ Code; Out; Err }. #>
+    param([string[]]$Arguments, [int]$TimeoutSec = 20, [string]$DockerOn = $script:DockerHost)
     $exe = (Get-Command docker -ErrorAction SilentlyContinue).Source
     if (-not $exe) { return [pscustomobject]@{ Code = -1; Out = ''; Err = "Docker isn't installed on this PC (no docker command)." } }
+    $hostArgs = @(Get-DockerHostArgs $DockerOn)
+    if ($hostArgs.Count -and $TimeoutSec -lt 45) { $TimeoutSec = 45 }   # SSH takes a moment to connect
+    $Arguments = @($hostArgs + $Arguments)
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
     $psi.Arguments = ($Arguments | ForEach-Object { if ($_ -match '[\s"]' -or $_ -eq '') { '"' + ($_ -replace '(\\*)"', '$1$1\"') + '"' } else { $_ } }) -join ' '
@@ -1182,16 +1288,33 @@ function Get-LongPath([string]$Path) {
 
 function Get-ComposeProject([string]$ComposePath) {
     <# The compose project that is running from this file (docker compose ls), or ''. #>
-    $r = Invoke-Docker @('compose', 'ls', '--all', '--format', 'json')
-    if ($r.Code -ne 0 -or -not $r.Out.Trim()) { return '' }
+    return (Find-ComposeProject $ComposePath).Name
+}
+
+function Find-ComposeProject {
+    <# The compose project running from this file on the chosen Docker: Name, and RemoteFile (the file's path
+       on the Docker machine, such as /volume1/homes/me/docker-compose.yml) when Docker is elsewhere and the
+       file is matched by its name. Error says why nothing was found. #>
+    param([string]$ComposePath, [string]$DockerOn = $script:DockerHost)
+    $res = [pscustomobject]@{ Name = ''; RemoteFile = ''; Error = '' }
+    $r = Invoke-Docker @('compose', 'ls', '--all', '--format', 'json') -DockerOn $DockerOn
+    if ($r.Code -ne 0) { $res.Error = ([string]$r.Err).Trim(); return $res }
+    if (-not $r.Out.Trim()) { return $res }
     $want = Get-LongPath $ComposePath
+    $leaf = Split-Path -Leaf $ComposePath
     $list = ConvertFrom-Json $r.Out    # PowerShell 5.1 gives a JSON array back as one object: unroll it below
+    $byName = @()
     foreach ($p in $list) {
         foreach ($f in ([string]$p.ConfigFiles -split ',')) {
-            try { if ((Get-LongPath $f.Trim()) -ieq $want) { return [string]$p.Name } } catch { Write-Verbose "Not a path: $f" }
+            $f = $f.Trim()
+            if ($f -match '^[A-Za-z]:\\|^\\\\') {
+                try { if ((Get-LongPath $f) -ieq $want) { $res.Name = [string]$p.Name; return $res } } catch { Write-Verbose "Not a path: $f" }
+            } elseif ($f.StartsWith('/') -and ($f -split '/')[-1] -ieq $leaf) { $byName += [pscustomobject]@{ Name = [string]$p.Name; File = $f } }
         }
     }
-    return ''
+    if (([string]$DockerOn).Trim() -and $byName.Count -eq 1) { $res.Name = $byName[0].Name; $res.RemoteFile = $byName[0].File }
+    elseif ($byName.Count -gt 1) { $res.Error = "More than one project there uses a file called ${leaf}: $(($byName | ForEach-Object { $_.Name }) -join ', '). Type the project's name." }
+    return $res
 }
 
 function Get-ContainerStates([string]$Project) {
@@ -1210,8 +1333,10 @@ function Assert-SafeProject([string]$Project) {
     if ($script:TestMode -and -not $script:DemoMode -and $Project -notlike 'ctp-test*') { throw "Test mode: refusing to recreate anything in the project ""$Project""." }
 }
 
-function Get-RecreateArguments([string]$Project, [string]$ComposePath, [string]$EnvPath, [string[]]$Services) {
-    $a = @('compose')
+function Get-RecreateArguments([string]$Project, [string]$ComposePath, [string]$EnvPath, [string[]]$Services, [string]$DockerOn = $script:DockerHost) {
+    <# docker's arguments for recreating the services. The compose and .env files are read on this PC; with
+       Docker on another machine (-H ssh://...), the containers and their host folders are on that machine. #>
+    $a = @(Get-DockerHostArgs $DockerOn) + @('compose')
     if ($Project) { $a += @('-p', $Project) }
     $a += @('-f', $ComposePath)
     if ($EnvPath -and (Test-Path -LiteralPath $EnvPath -PathType Leaf)) { $a += @('--env-file', $EnvPath) }
@@ -1242,7 +1367,7 @@ function Unprotect-Secret([string]$Text) {
 }
 
 function Get-AppSetting {
-    $s = [ordered]@{ Look = 'System'; ComposeFile = ''; EnvFile = ''; Project = ''; JellyfinUrl = ''; JellyfinKey = ''; Unticked = @(); Window = '' }
+    $s = [ordered]@{ Look = 'System'; ComposeFile = ''; EnvFile = ''; Project = ''; DockerHost = ''; PathMap = ''; JellyfinUrl = ''; JellyfinKey = ''; Unticked = @(); Window = '' }
     if (Test-Path -LiteralPath $script:SettingsPath) {
         try {
             $j = Get-Content -LiteralPath $script:SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1268,6 +1393,7 @@ function Get-EnvPath {
 }
 
 $script:Settings = Get-AppSetting
+$script:DockerHost = $script:Settings.DockerHost
 
 function Get-AssetImage {
     <# A frozen image for a WPF Image or window Icon, or $null if the asset is missing. #>
@@ -1665,9 +1791,10 @@ Container Theme Picker sets the theme.park theme (theme-park.dev) of all your th
 It reads your docker compose file and its .env file. Nothing changes until you click Apply and say yes, and every file is backed up first.
 ## First time
 1. Click Settings. Browse to your docker compose file. The .env file is usually the one beside it; browse to another one if you start your stack with --env-file.
-2. Click Detect beside Project name to find the running compose project (or type it).
-3. If you use Jellyfin, fill in its address and an API key (Jellyfin: Dashboard > API Keys > +), and click Test.
-4. Click Save, then Close. Your apps are listed on the left.
+2. If your stack runs on a NAS or another machine, fill in Docker on (such as ssh://user@192.168.1.10:22) and click Test. See the Docker page.
+3. Click Detect beside Project name to find the running compose project (or type it).
+4. If you use Jellyfin, fill in its address and an API key (Jellyfin: Dashboard > API Keys > +), and click Test.
+5. Click Save, then Close. Your apps are listed on the left.
 ## Pick and apply a theme
 1. Tick the apps you want to change (all are ticked to start with).
 2. Click a theme in the gallery. The big preview shows a made-up app page in it.
@@ -1682,7 +1809,8 @@ Start the app with -Demo (powershell -File Container-Theme-Picker.ps1 -Demo). It
 - App: the service's name, and the theme.park app it uses (for example radarr).
 - Theme now: the theme it has now, worked out from the .env file. "own" means it has a theme of its own (THEME_<APP>). Hover to see the line from the compose file.
 - How: linuxserver mod (DOCKER_MODS with theme.park:<app>), hotio script (the 98-themepark script mounted into the container), TP_THEME only, or custom CSS (Jellyfin).
-- Running: what Docker says (running, exited ...), or "?" when Docker can't be asked.
+- How says "DOCKER_MODS twice" (in orange) when a service has the same environment line more than once. Docker uses only the last one, so the others are lost: join two DOCKER_MODS lines into one with | between the mods. Hover over it for more.
+- Running: what the Docker in Settings > Docker on says (running, exited ...), "not made" when it has no such container, or "?" when it can't be asked.
 - Script: for hotio apps, whether the script file is the same as theme.park's newest one.
 ## Which apps are found
 - A service with a TP_THEME line, or DOCKER_MODS containing theme.park:<app> (also when it's joined with | to other mods), or TP_HOTIO=true with a volume onto /etc/cont-init.d/98-themepark.
@@ -1725,6 +1853,7 @@ Some apps have theme.park add-ons (such as a darker look, or a 4K logo). When yo
 - A theme change only takes effect when the container is recreated (a restart isn't enough, because the theme is in the container's settings).
 - After Apply, it lists the containers and asks. Yes runs docker compose -p <project> -f <compose file> --env-file <.env> up -d --no-deps --force-recreate <apps>, and Docker's output is shown in the box at the bottom.
 - Recreating stops each app for a moment while it's made again; your settings and data (its volumes) are kept.
+- It runs on the Docker in Settings > Docker on. To keep you safe it refuses when that Docker doesn't run these apps in your project (recreating would make new copies there instead of changing yours), and when Docker on is this PC but the compose file uses NAS-only folders such as /volume1/...
 ## Master folders
 - A folder with Env_* files (such as Env_Windows and Env_Linux) and no .env is a master folder: the templates you copy a .env from. A .env is never written there.
 - When the .env would go in one, it says so and offers to change the THEME= line in every Env_* file instead (it asks first). Copy the right one to where you start your stack, then recreate.
@@ -1743,7 +1872,7 @@ Click the app, then Back to the shared theme. THEME_<APP> is taken out of the .e
 ## hotio scripts
 - hotio containers are themed by theme.park's 98-themepark script, mounted from a folder on your PC (often the folder a HOTIO variable in the .env points to).
 - The Script column compares each one with the newest one in theme.park's GitHub repo: Up to date, or Newer version.
-- Not on this PC means the file's path (such as /volume1/docker/...) isn't one this PC can read.
+- Not on this PC means the file's path (such as /volume1/docker/...) is on the NAS, and Settings > NAS paths doesn't say where that folder is on this PC. Add it (such as /volume1/homes/me = J:\) and the scripts are checked and updated through that drive.
 ## Update scripts
 1. Click Update scripts. It lists the files it will replace and asks first.
 2. The old files are backed up (Undo last change puts them back), and the newest ones are written exactly as theme.park has them (they're Linux scripts, so their line endings are kept).
@@ -1775,11 +1904,24 @@ linuxserver containers with the theme.park mod download theme.park's newest mod 
 - F5: read again
 - Ctrl+F: the theme search box. Esc in a box: clear it.
 ## Settings
-- Compose file and .env file (Browse, Clear), Project name (Detect, Clear), the Jellyfin address and API key (each with Clear, and Test), and the look (Light, Dark or the same as Windows, used from the next start).
+- Compose file and .env file (Browse, Clear), Project name (Detect, Clear), Docker on (Test, Clear) and NAS paths (Clear), the Jellyfin address and API key (each with Clear, and Test), and the look (Light, Dark or the same as Windows, used from the next start).
 - Save keeps Settings open; Close shuts it. Your apps are read again when it closes.
 ## Docker
-- It uses the docker command on this PC, with your current Docker context, so it works with Docker Desktop or a context pointing at another machine.
+- Every docker command (Running, Detect, Recreate) goes to the Docker in Settings > Docker on. Blank means this PC's Docker (Docker Desktop). For a NAS, type ssh://user@address:port (such as ssh://admin@192.168.1.10:22). A docker context's name works too.
+- With a NAS, the compose file and .env are still read through your mapped drive (such as J:\), and the containers and their /volume1/... folders are on the NAS.
 - Docker isn't needed to change files: without it the Running column shows "?" and it can't recreate.
+- Never Recreate a NAS stack with Docker on blank: it would make new copies of your apps on this PC. The tool refuses when it sees NAS folders such as /volume1/....
+## NAS paths
+- hotio scripts are mounted from a folder on the NAS (such as /volume1/homes/me/themes/hotio). Say where that folder is on this PC, such as /volume1/homes/me = J:\, so Script can check them and Update scripts can write them. Separate more than one with ;.
+- Detect fills it in when Docker on is a NAS and NAS paths is blank (the folder the compose file is in there = the folder it's in here).
+## Setting up SSH to a Synology NAS (once)
+1. In DSM: Control Panel > Terminal & SNMP: tick Enable SSH service (note the port).
+2. On this PC, make a key (PowerShell): ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\id_ed25519_nas (press Enter twice for no passphrase).
+3. Copy it to the NAS (asks for your NAS password once): type $env:USERPROFILE\.ssh\id_ed25519_nas.pub | ssh -p <port> <user>@<nas> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+4. In %USERPROFILE%\.ssh\config add: Host <nas> / Port <port> / User <user> / IdentityFile ~/.ssh/id_ed25519_nas / IdentitiesOnly yes / BatchMode yes (each on its own line, the last five indented).
+5. Let that user use Docker, on the NAS over SSH: sudo synogroup --add docker <user> (makes the group docker with that user), then sudo chown root:docker /var/run/docker.sock. If docker isn't found over SSH, also: sudo ln -s /usr/local/bin/docker /usr/bin/docker
+6. Test: ssh <nas> docker ps should list your containers without asking for a password. Then Settings > Docker on: ssh://<user>@<nas>:<port>, and Test.
+- Synology can put the socket back to root only after an update or a restart of Container Manager: run step 5's chown again if Test says permission denied.
 ## Where things are kept
 - Settings: %APPDATA%\Container Theme Picker\settings.json (the Jellyfin key encrypted for your Windows account).
 - The theme cache: %APPDATA%\Container Theme Picker\cache. The backups: %APPDATA%\Container Theme Picker\history.
@@ -1885,10 +2027,10 @@ STYLES
       </StackPanel>
       <TextBlock x:Name="TxtSaved" Foreground="{Good}" VerticalAlignment="Center" TextWrapping="Wrap"/>
     </DockPanel>
-    <StackPanel>
+    <StackPanel Grid.IsSharedSizeScope="True">
       <TextBlock Text="Your stack" Style="{StaticResource Section}"/>
       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto" SharedSizeGroup="SetBtn"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
         <TextBlock Text="Compose file" VerticalAlignment="Center"/>
         <Grid Grid.Column="1" Margin="0,4"><TextBox x:Name="TxtCompose" Height="34"/><TextBlock x:Name="HintCompose" Text="Your docker-compose.yml (or compose.yaml)" Foreground="{Soft}" Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/></Grid>
@@ -1903,6 +2045,19 @@ STYLES
         <Button x:Name="BtnDetect" Grid.Row="2" Grid.Column="2" Content="Detect" Style="{StaticResource Small}" Margin="8,4,0,4" ToolTip="Ask Docker which running project uses this compose file"/>
         <Button x:Name="ClrProject" Grid.Row="2" Grid.Column="3" Content="Clear" Style="{StaticResource Small}" Margin="6,4,0,4"/>
         <TextBlock x:Name="TxtStackNote" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="3" Foreground="{Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      </Grid>
+      <TextBlock Text="Docker" Style="{StaticResource Section}"/>
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto" SharedSizeGroup="SetBtn"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+        <TextBlock Text="Docker on" VerticalAlignment="Center"/>
+        <Grid Grid.Column="1" Margin="0,4"><TextBox x:Name="TxtDocker" Height="34"/><TextBlock x:Name="HintDocker" Text="Blank: this PC. A NAS: ssh://user@192.168.1.10:22. Or a docker context's name" Foreground="{Soft}" Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/></Grid>
+        <Button x:Name="BtnTestDocker" Grid.Column="2" Content="Test" Style="{StaticResource Small}" Margin="8,4,0,4" ToolTip="Ask that Docker for its version and which projects it runs (reads only)"/>
+        <Button x:Name="ClrDocker" Grid.Column="3" Content="Clear" Style="{StaticResource Small}" Margin="6,4,0,4"/>
+        <TextBlock Grid.Row="1" Text="NAS paths" VerticalAlignment="Center"/>
+        <Grid Grid.Row="1" Grid.Column="1" Margin="0,4"><TextBox x:Name="TxtPathMap" Height="34"/><TextBlock x:Name="HintPathMap" Text="Where NAS folders are on this PC, such as /volume1/homes/me = J:\ (more: separate with ;)" Foreground="{Soft}" Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/></Grid>
+        <Button x:Name="ClrPathMap" Grid.Row="1" Grid.Column="3" Content="Clear" Style="{StaticResource Small}" Margin="6,4,0,4"/>
+        <TextBlock x:Name="TxtDockerNote" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" Foreground="{Soft}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0" Text="Recreate, Running and Detect use this Docker. Blank uses this PC's Docker (Docker Desktop)."/>
       </Grid>
       <TextBlock Text="Jellyfin (optional)" Style="{StaticResource Section}"/>
       <Grid>
@@ -1934,12 +2089,14 @@ STYLES
     $w.Title = "Settings - $script:AppName"
     $f = @{ Window = $w; Dirty = $false }
     foreach ($n in 'TxtCompose', 'HintCompose', 'BtnBrowseCompose', 'ClrCompose', 'TxtEnv', 'HintEnv', 'BtnBrowseEnv', 'ClrEnv', 'TxtProject', 'HintProject', 'BtnDetect', 'ClrProject', 'TxtStackNote',
+                   'TxtDocker', 'HintDocker', 'BtnTestDocker', 'ClrDocker', 'TxtPathMap', 'HintPathMap', 'ClrPathMap', 'TxtDockerNote',
                    'TxtJfUrl', 'HintJfUrl', 'ClrJfUrl', 'PwdJfKey', 'ClrJfKey', 'BtnTestJf', 'TxtTestJf', 'RbSystem', 'RbLight', 'RbDark', 'BtnSave', 'BtnClose', 'TxtSaved') { $f[$n] = $w.FindName($n) }
     $f.TxtCompose.Text = Hide-HomePath $script:Settings.ComposeFile; $f.TxtEnv.Text = Hide-HomePath $script:Settings.EnvFile; $f.TxtProject.Text = $script:Settings.Project
+    $f.TxtDocker.Text = $script:Settings.DockerHost; $f.TxtPathMap.Text = $script:Settings.PathMap
     $f.TxtJfUrl.Text = $script:Settings.JellyfinUrl; $f.PwdJfKey.Password = Unprotect-Secret $script:Settings.JellyfinKey
     switch ($script:Settings.Look) { 'Light' { $f.RbLight.IsChecked = $true } 'Dark' { $f.RbDark.IsChecked = $true } default { $f.RbSystem.IsChecked = $true } }
     $f.Refresh = {
-        foreach ($p in @(@('TxtCompose', 'HintCompose', 'ClrCompose'), @('TxtEnv', 'HintEnv', 'ClrEnv'), @('TxtProject', 'HintProject', 'ClrProject'), @('TxtJfUrl', 'HintJfUrl', 'ClrJfUrl'))) {
+        foreach ($p in @(@('TxtCompose', 'HintCompose', 'ClrCompose'), @('TxtEnv', 'HintEnv', 'ClrEnv'), @('TxtProject', 'HintProject', 'ClrProject'), @('TxtDocker', 'HintDocker', 'ClrDocker'), @('TxtPathMap', 'HintPathMap', 'ClrPathMap'), @('TxtJfUrl', 'HintJfUrl', 'ClrJfUrl'))) {
             $has = [bool]$f[$p[0]].Text
             $f[$p[1]].Visibility = if ($has) { 'Collapsed' } else { 'Visible' }
             $f[$p[2]].IsEnabled = $has
@@ -1959,7 +2116,7 @@ STYLES
         $f.TxtStackNote.Text = $note
     }
     & $f.Refresh
-    foreach ($n in 'TxtCompose', 'TxtEnv', 'TxtProject', 'TxtJfUrl') {
+    foreach ($n in 'TxtCompose', 'TxtEnv', 'TxtProject', 'TxtDocker', 'TxtPathMap', 'TxtJfUrl') {
         $f[$n].Add_TextChanged({ & $f.Refresh })
         $f[$n].Add_PreviewKeyDown({ param($s, $e) if ($e.Key -eq 'Escape' -and $s.Text) { $s.Clear(); $e.Handled = $true } })
     }
@@ -1968,6 +2125,32 @@ STYLES
     $f.ClrCompose.Add_Click({ $f.TxtCompose.Clear(); [void]$f.TxtCompose.Focus() })
     $f.ClrEnv.Add_Click({ $f.TxtEnv.Clear(); [void]$f.TxtEnv.Focus() })
     $f.ClrProject.Add_Click({ $f.TxtProject.Clear(); [void]$f.TxtProject.Focus() })
+    $f.ClrDocker.Add_Click({ $f.TxtDocker.Clear(); [void]$f.TxtDocker.Focus() })
+    $f.ClrPathMap.Add_Click({ $f.TxtPathMap.Clear(); [void]$f.TxtPathMap.Focus() })
+    $f.BtnTestDocker.Add_Click({
+            Invoke-Safely {
+                $d = $f.TxtDocker.Text.Trim()
+                $label = Get-DockerLabel $d
+                if ($script:DemoMode) { $f.TxtDockerNote.Text = "$label answered (the demo's pretend Docker)."; $f.TxtDockerNote.Foreground = Get-Brush 'Good'; return }
+                $w.Cursor = 'Wait'
+                try {
+                    $r = Invoke-Docker @('version', '--format', '{{.Server.Version}}') -DockerOn $d
+                    if ($r.Code -ne 0) {
+                        $err = (([string]$r.Err).Trim() -split "`r?`n" | Where-Object { $_ } | Select-Object -First 2) -join ' '
+                        if ($err -match 'Host key verification failed') { $err = "This PC doesn't know the NAS's SSH key yet: run ssh once in a terminal (Help > More says how), then Test again." }
+                        elseif ($err -match 'Permission denied \(publickey') { $err = "The NAS didn't accept this PC's SSH key. Add it to the NAS (Help > More)." }
+                        elseif ($err -match 'docker: (command )?not found|dial-stdio') { $err = "SSH works, but the NAS can't run docker for this user. Help > More says how to allow it. ($err)" }
+                        elseif ($err -match 'permission denied while trying to connect') { $err = "SSH works, but this user may not use Docker on the NAS. Help > More says how to allow it." }
+                        $f.TxtDockerNote.Text = "$label didn't answer: $err"; $f.TxtDockerNote.Foreground = Get-Brush 'Bad'; return
+                    }
+                    $ver = ([string]$r.Out).Trim()
+                    $cp = Get-BoxPath $f.TxtCompose.Text
+                    $found = if ($cp) { Find-ComposeProject $cp -DockerOn $d } else { $null }
+                    $extra = if ($found -and $found.Name) { " It runs this compose file as the project ""$($found.Name)""$(if ($found.RemoteFile) { " ($($found.RemoteFile) there)" })." } elseif ($cp) { ' It runs nothing from this compose file.' } else { '' }
+                    $f.TxtDockerNote.Text = "$label answered: Docker $ver.$extra"; $f.TxtDockerNote.Foreground = Get-Brush 'Good'
+                } finally { $w.Cursor = $null }
+            }
+        })
     $f.ClrJfUrl.Add_Click({ $f.TxtJfUrl.Clear(); [void]$f.TxtJfUrl.Focus() })
     $f.ClrJfKey.Add_Click({ $f.PwdJfKey.Clear(); [void]$f.PwdJfKey.Focus() })
     $f.BtnBrowseCompose.Add_Click({
@@ -1988,9 +2171,21 @@ STYLES
                 $cp = (Get-BoxPath $f.TxtCompose.Text)
                 if (-not $cp) { $f.TxtStackNote.Text = 'Pick the compose file first.'; return }
                 $w.Cursor = 'Wait'
-                try { $p = if ($script:DemoMode) { 'demo-stack' } else { Get-ComposeProject $cp } } finally { $w.Cursor = $null }
-                if ($p) { $f.TxtProject.Text = $p; $f.TxtStackNote.Text = "Docker runs this file as the project ""$p""." }
-                else { $f.TxtStackNote.Text = "Docker isn't running anything from this file on this PC (or Docker isn't running). Type the project's name if you know it: it's the name in docker compose ls, usually the folder's name." }
+                $d = $f.TxtDocker.Text.Trim()
+                try { $found = if ($script:DemoMode) { [pscustomobject]@{ Name = 'demo-stack'; RemoteFile = ''; Error = '' } } else { Find-ComposeProject $cp -DockerOn $d } } finally { $w.Cursor = $null }
+                $p = $found.Name
+                if ($p) {
+                    $f.TxtProject.Text = $p
+                    $f.TxtStackNote.Text = "$(Get-DockerLabel $d) runs this file as the project ""$p""$(if ($found.RemoteFile) { " (it's $($found.RemoteFile) there)" })."
+                    # Docker elsewhere: the folder the compose file is in there is the folder it's in here.
+                    if ($found.RemoteFile -and -not $f.TxtPathMap.Text.Trim()) {
+                        $remoteDir = $found.RemoteFile.Substring(0, $found.RemoteFile.LastIndexOf('/'))
+                        $localDir = Split-Path -Parent $cp
+                        if ($remoteDir) { $f.TxtPathMap.Text = "$remoteDir = $localDir"; $f.TxtStackNote.Text += " NAS paths filled in from it: $remoteDir = $localDir." }
+                    }
+                }
+                elseif ($found.Error) { $f.TxtStackNote.Text = "$(Get-DockerLabel $d) didn't answer: $($found.Error)" }
+                else { $f.TxtStackNote.Text = "$(Get-DockerLabel $d) isn't running anything from this file$(if (-not $d) { ' (or Docker isn''t running). If your stack runs on a NAS, set Docker on below first' }). Type the project's name if you know it: it's the name in docker compose ls, usually the folder's name." }
             }
         })
     $f.BtnTestJf.Add_Click({
@@ -2015,6 +2210,8 @@ STYLES
                 $script:Settings.ComposeFile = (Get-BoxPath $f.TxtCompose.Text)
                 $script:Settings.EnvFile = (Get-BoxPath $f.TxtEnv.Text)
                 $script:Settings.Project = $f.TxtProject.Text.Trim()
+                $script:Settings.DockerHost = $f.TxtDocker.Text.Trim(); $script:DockerHost = $script:Settings.DockerHost
+                $script:Settings.PathMap = $f.TxtPathMap.Text.Trim()
                 $script:Settings.JellyfinUrl = $f.TxtJfUrl.Text.Trim().TrimEnd('/')
                 $script:Settings.JellyfinKey = Protect-Secret $f.PwdJfKey.Password
                 $script:Settings.Look = if ($f.RbLight.IsChecked) { 'Light' } elseif ($f.RbDark.IsChecked) { 'Dark' } else { 'System' }
@@ -2130,6 +2327,8 @@ THEME_SONARR=dracula
     $script:Settings.ComposeFile = Join-Path $dir 'docker-compose.yml'
     $script:Settings.EnvFile = ''
     $script:Settings.Project = 'demo-stack'
+    $script:Settings.DockerHost = ''; $script:DockerHost = ''
+    $script:Settings.PathMap = ''
     $script:Settings.JellyfinUrl = 'http://jellyfin.demo:8096'
     $script:Settings.JellyfinKey = Protect-Secret 'demo'
     $script:Settings.Unticked = @()
@@ -2146,14 +2345,17 @@ namespace Ctp {
     public class AppRow : INotifyPropertyChanged {
         public event PropertyChangedEventHandler PropertyChanged;
         void Set<T>(ref T field, T value, string name) { field = value; if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(name)); }
-        bool ticked; string name = "", app = "", theme = "", themeTip = "", how = "", running = "", runTone = "Soft", script = "", scriptTone = "Soft", scriptTip = "";
+        bool ticked; string name = "", app = "", theme = "", themeTip = "", how = "", howTone = "Soft", running = "", runTone = "Soft", script = "", scriptTone = "Soft", scriptTip = "";
         object swatch;
+        string howTip;   // null: no tooltip (an empty one would show as a little empty box)
         public bool Ticked { get { return ticked; } set { Set(ref ticked, value, "Ticked"); } }
         public string Name { get { return name; } set { Set(ref name, value, "Name"); } }
         public string App { get { return app; } set { Set(ref app, value, "App"); } }
         public string Theme { get { return theme; } set { Set(ref theme, value, "Theme"); } }
         public string ThemeTip { get { return themeTip; } set { Set(ref themeTip, value, "ThemeTip"); } }
         public string How { get { return how; } set { Set(ref how, value, "How"); } }
+        public string HowTip { get { return howTip; } set { Set(ref howTip, value, "HowTip"); } }
+        public string HowTone { get { return howTone; } set { Set(ref howTone, value, "HowTone"); } }
         public string Running { get { return running; } set { Set(ref running, value, "Running"); } }
         public string RunTone { get { return runTone; } set { Set(ref runTone, value, "RunTone"); } }
         public string Script { get { return script; } set { Set(ref script, value, "Script"); } }
@@ -2439,7 +2641,7 @@ STYLES
                       <Border Width="16" Height="16" CornerRadius="4" Background="{Binding Swatch}" BorderBrush="{Line}" BorderThickness="1" Margin="0,0,8,0"/>
                       <TextBlock Text="{Binding Theme}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="120"/>
                     </StackPanel>
-                    <TextBlock Grid.Column="3" Text="{Binding How}" VerticalAlignment="Center" Foreground="{Soft}" FontSize="12.5" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="HowText" Grid.Column="3" Text="{Binding How}" VerticalAlignment="Center" Foreground="{Soft}" FontSize="12.5" TextWrapping="Wrap" ToolTip="{Binding HowTip}" Background="Transparent"/>
                     <TextBlock x:Name="Run" Grid.Column="4" Text="{Binding Running}" VerticalAlignment="Center" FontSize="12.5" Foreground="{Soft}"/>
                     <TextBlock x:Name="Scr" Grid.Column="5" Text="{Binding Script}" VerticalAlignment="Center" FontSize="12.5" Foreground="{Soft}" TextWrapping="Wrap" ToolTip="{Binding ScriptTip}"/>
                   </Grid>
@@ -2448,6 +2650,7 @@ STYLES
                     <DataTrigger Binding="{Binding RunTone}" Value="Warn"><Setter TargetName="Run" Property="Foreground" Value="{Warn}"/></DataTrigger>
                     <DataTrigger Binding="{Binding ScriptTone}" Value="Good"><Setter TargetName="Scr" Property="Foreground" Value="{Good}"/></DataTrigger>
                     <DataTrigger Binding="{Binding ScriptTone}" Value="Warn"><Setter TargetName="Scr" Property="Foreground" Value="{Warn}"/></DataTrigger>
+                    <DataTrigger Binding="{Binding HowTone}" Value="Warn"><Setter TargetName="HowText" Property="Foreground" Value="{Warn}"/></DataTrigger>
                   </DataTemplate.Triggers>
                 </DataTemplate>
               </ListBox.ItemTemplate>
@@ -2589,7 +2792,7 @@ function Start-Work {
     if (Test-Busy) { Set-Status 'Still busy with the last thing. Try again in a moment.' 'Warn'; return }
     $sync = [hashtable]::Synchronized(@{ Log = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); Done = $false; Result = $null; Error = ''; Status = '' })
     $vars = @{}
-    foreach ($n in 'AppVersion', 'DataDir', 'HistoryDir', 'CacheDir', 'LogPath', 'TestMode', 'DemoMode') { $vars[$n] = (Get-Variable -Name $n -Scope Script).Value }
+    foreach ($n in 'AppVersion', 'DataDir', 'HistoryDir', 'CacheDir', 'LogPath', 'TestMode', 'DemoMode', 'DockerHost') { $vars[$n] = (Get-Variable -Name $n -Scope Script).Value }
     $boot = {
         param($EngineText, $Vars, $Sync, $WorkText, $Data)
         $ErrorActionPreference = 'Stop'
@@ -2661,6 +2864,11 @@ function Read-Stack {
         $r = New-Object Ctp.AppRow
         $r.Name = $t.Name; $r.App = $t.App; $r.Target = $t
         $r.How = switch ($t.Kind) { 'mod' { 'linuxserver mod' } 'hotio' { 'hotio script' } default { 'TP_THEME only' } }
+        if (@($t.Duplicates).Count) {
+            $r.How += "`n$(@($t.Duplicates) -join ', ') twice"
+            $r.HowTone = 'Warn'
+            $r.HowTip = "$($t.Name) has $(@($t.Duplicates) -join ', ') more than once in its environment: section. Docker uses only the last one, so the others are lost." + $(if (@($t.Duplicates) -contains 'DOCKER_MODS') { "`nJoin the mods into one line with | between them, such as DOCKER_MODS=linuxserver/mods:<app>-ffmpeg|ghcr.io/themepark-dev/theme.park:<app>" } else { '' })
+        }
         $r.Ticked = -not ($script:Settings.Unticked -contains $t.Name)
         $r.Running = '...'
         $r.Script = if ($t.Kind -eq 'hotio') { '...' } else { '' }
@@ -2675,7 +2883,7 @@ function Read-Stack {
         $script:Rows.Add($r)
     }
     $envNote = if ($script:Stack.Master) { "$(Split-Path -Parent $envPath) is a master folder (Env_* templates, no .env)" } elseif ($envDoc.Existed) { "variables from $envPath" } else { "no .env yet at $envPath" }
-    $ui.TxtStack.Text = Hide-HomePath "$cp  $script:Dot  $envNote  $script:Dot  project: $(if ($script:Settings.Project) { $script:Settings.Project } else { 'not set (Settings > Detect)' })"
+    $ui.TxtStack.Text = Hide-HomePath "$cp  $script:Dot  $envNote  $script:Dot  project: $(if ($script:Settings.Project) { $script:Settings.Project } else { 'not set (Settings > Detect)' })  $script:Dot  Docker: $(if ($script:Settings.DockerHost) { $script:Settings.DockerHost } else { 'this PC' })"
     $ui.TxtSub.Text = if ($script:DemoMode) { 'Demo: a made-up stack, a pretend Docker and a pretend Jellyfin. Nothing real is touched.' } else { "$(Get-Plural $themed.Count 'themed app' 'themed apps') in $(Split-Path -Leaf $cp)" }
     if (-not $script:Rows.Count) { Show-Empty "Nothing in $(Split-Path -Leaf $cp) is themed by theme.park yet: no TP_THEME lines, theme.park mods or hotio scripts." } else { $ui.PanelEmpty.Visibility = 'Collapsed' }
     Update-Gallery
@@ -2704,15 +2912,16 @@ function Show-Empty([string]$Text) {
 function Start-StateRead {
     <# Docker (which containers run), Jellyfin's CSS and the hotio scripts compared with GitHub's. #>
     if (-not $script:Stack) { return }
+    $maps = ConvertFrom-PathMapText $script:Settings.PathMap
     $data = @{
         Project = $script:Settings.Project; JellyfinUrl = $script:Settings.JellyfinUrl; JellyfinKey = (Unprotect-Secret $script:Settings.JellyfinKey)
-        Scripts = @($script:Stack.Themed | Where-Object { $_.Kind -eq 'hotio' -and $_.ScriptPath } | ForEach-Object { @{ Name = $_.Name; App = $_.App; Path = $_.ScriptPath } })
+        Scripts = @($script:Stack.Themed | Where-Object { $_.Kind -eq 'hotio' -and $_.ScriptPath } | ForEach-Object { @{ Name = $_.Name; App = $_.App; Path = (Convert-HostPath $_.ScriptPath $maps); HostPath = $_.ScriptPath } })
         Catalogue = $script:Catalogue
     }
     Start-Work -Kind 'state' -Status 'Asking Docker, Jellyfin and theme.park...' -Data $data -Work {
         param($D, $Sync)
         $out = @{ States = $null; DockerError = ''; Jellyfin = $null; JellyfinError = ''; Scripts = @{} }
-        try { $out.States = Get-ContainerStates $D.Project; if ($null -eq $out.States -and $D.Project) { $out.DockerError = "Docker couldn't be asked." } } catch { $out.DockerError = $_.Exception.Message }
+        try { $out.States = Get-ContainerStates $D.Project; if ($null -eq $out.States -and $D.Project) { $out.DockerError = "$(Get-DockerLabel $script:DockerHost) couldn't be asked (the log says why; Settings > Docker on > Test)." } } catch { $out.DockerError = $_.Exception.Message }
         if ($D.JellyfinUrl) {
             try { $out.Jellyfin = [string](Get-JellyfinBranding $D.JellyfinUrl $D.JellyfinKey).CustomCss } catch { $out.JellyfinError = $_.Exception.Message }
         }
@@ -2721,7 +2930,7 @@ function Start-StateRead {
             $res = @{ State = ''; Tip = '' }
             $p = $s.Path -replace '/', '\'
             $local = $p -match '^[A-Za-z]:\\|^\\\\'
-            if (-not $local) { $res.State = 'remote'; $res.Tip = "$($s.Path) isn't a path this PC can read." }
+            if (-not $local) { $res.State = 'remote'; $res.Tip = "$($s.Path) is a folder on the Docker machine, not one this PC can read. In Settings > NAS paths, say where that folder is on this PC (such as /volume1/homes/me = J:\)." }
             elseif (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $res.State = 'missing'; $res.Tip = "There's no script at $p." }
             else {
                 try {
@@ -2770,6 +2979,8 @@ function Start-StateRead {
         $msg = @()
         if ($R.DockerError) { $msg += "Docker: $($R.DockerError)" } elseif (-not $script:Settings.Project) { $msg += 'Set the project name in Settings to see which apps are running.' }
         if ($R.JellyfinError) { $msg += "Jellyfin didn't answer." }
+        $dupes = @($script:Stack.Themed | Where-Object { @($_.Duplicates).Count })
+        if ($dupes.Count) { $msg += "$(($dupes | ForEach-Object { "$($_.Name) has $(@($_.Duplicates) -join ', ') twice" }) -join '; '): Docker uses only the last one (hover over How)." }
         $newer = @($R.Scripts.Values | Where-Object { $_.State -eq 'newer' }).Count
         if ($newer) { $msg += "$(Get-Plural $newer 'hotio script has' 'hotio scripts have') a newer version: Update scripts." }
         Set-Status $(if ($msg) { $msg -join '  ' } else { "Read $(Get-Plural $script:Rows.Count 'app' 'apps')." }) $(if ($R.DockerError -or $R.JellyfinError) { 'Warn' } else { 'Soft' })
@@ -3004,17 +3215,37 @@ function Request-Recreate([string[]]$Services, [string]$Why) {
     <# Lists the containers, asks, then runs docker compose up -d --force-recreate for them, with the output in the box. #>
     $proj = $script:Settings.Project
     if (-not $proj) { [void](Show-AppMessage "$Why`n`nSet the project name in Settings (Detect) so they can be recreated from here, or run docker compose up -d yourself."); return $false }
-    $args2 = Get-RecreateArguments $proj $script:Stack.ComposePath $script:Stack.EnvPath $Services
+    $dockerOn = $script:Settings.DockerHost
+    $args2 = Get-RecreateArguments $proj $script:Stack.ComposePath $script:Stack.EnvPath $Services $dockerOn
     $cmd = 'docker ' + (($args2 | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' ')
-    if (-not (Show-AppMessage "$Why`n`nRecreate $(Get-Plural $Services.Count 'container' 'containers') now?`n`n$script:Dot $($Services -join "`n$script:Dot ")`n`nEach one stops for a moment while it's made again; its settings and data are kept. This runs:`n$cmd" -YesText 'Recreate now' -NoText 'Not now')) {
+    # Safety first: never make new copies of the apps on a Docker that doesn't run them (such as this PC's
+    # Docker Desktop for a stack that lives on a NAS). Checked here from what was last read, and again,
+    # fresh, just before docker compose runs.
+    $hostOnly = if ($script:DemoMode) { @() } else { @(Get-HostOnlyPaths $script:Stack.Compose $script:Stack.Vars $Services) }
+    $missingNote = ''
+    if (-not $script:DemoMode) {
+        $states = if ($script:StateResult) { $script:StateResult.States } else { $null }
+        $pre = Test-RecreateSafe -Project $proj -Services $Services -States $states -DockerOn $dockerOn -HostOnlyPaths $hostOnly
+        if ($pre.Refuse -and ($hostOnly.Count -and -not $dockerOn -or $null -ne $states)) {
+            Set-Status 'Not recreated: see the message.' 'Warn'
+            [void](Show-AppMessage "$Why`n`n$($pre.Refuse)")
+            return $false
+        }
+        if (@($pre.Missing).Count -and $null -ne $states) { $missingNote = "`n`n$(@($pre.Missing) -join ', ') $(if (@($pre.Missing).Count -eq 1) { "isn't" } else { "aren't" }) on $(Get-DockerLabel $dockerOn) yet, so $(if (@($pre.Missing).Count -eq 1) { 'it' } else { 'they' }) will be made new." }
+    }
+    if (-not (Show-AppMessage "$Why`n`nRecreate $(Get-Plural $Services.Count 'container' 'containers') on $(Get-DockerLabel $dockerOn) now?`n`n$script:Dot $($Services -join "`n$script:Dot ")$missingNote`n`nEach one stops for a moment while it's made again; its settings and data are kept. This runs:`n$cmd" -YesText 'Recreate now' -NoText 'Not now')) {
         Set-Status 'Not recreated. The change takes effect when you recreate them (docker compose up -d).'
         return $false
     }
-    $data = @{ Args = $args2; Project = $proj; Services = $Services }
+    $data = @{ Args = $args2; Project = $proj; Services = $Services; DockerOn = $dockerOn; HostOnly = $hostOnly }
     Add-LogLine "> $cmd"
     Start-Work -Kind 'recreate' -Status "Recreating $(Get-Plural $Services.Count 'container' 'containers')..." -Data $data -Work {
         param($D, $Sync)
         Assert-SafeProject $D.Project
+        if (-not $script:DemoMode) {
+            $check = Test-RecreateSafe -Project $D.Project -Services $D.Services -States (Get-ContainerStates $D.Project) -DockerOn $D.DockerOn -HostOnlyPaths $D.HostOnly
+            if ($check.Refuse) { Write-AppLog $check.Refuse; throw $check.Refuse }
+        }
         if ($script:DemoMode) {
             foreach ($s in $D.Services) { Start-Sleep -Milliseconds 350; [void]$Sync.Log.Add(" Container $s  Recreate"); Start-Sleep -Milliseconds 250; [void]$Sync.Log.Add(" Container $s  Started") }
             [void]$Sync.Log.Add('(The demo only pretends: no real container was touched.)')
@@ -3029,7 +3260,11 @@ function Request-Recreate([string[]]$Services, [string]$Why) {
         return $code
     } -Then {
         param($R, $Err)
-        if ($Err) { Set-Status "Couldn't recreate: $Err" 'Bad'; Add-LogLine "Error: $Err"; return }
+        if ($Err) {
+            Add-LogLine "Error: $Err"
+            if ($Err -like 'Nothing was recreated*') { Set-Status 'Not recreated: see the message.' 'Warn'; [void](Show-AppMessage $Err) } else { Set-Status "Couldn't recreate: $Err" 'Bad' }
+            return
+        }
         if ($R -ne 0) { Set-Status "docker compose stopped with an error (exit code $R). See the output box." 'Bad'; Start-StateRead; return }
         Set-Status 'Recreated. Reload each app''s page in your browser to see the theme.' 'Good'
         Start-StateRead

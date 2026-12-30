@@ -62,6 +62,13 @@ $script:TestSettingsHook = {
             Assert-Test 'Settings: Clear empties the project box' ($f.TxtProject.Text -eq '')
             Invoke-Click $f.BtnDetect
             Assert-Test 'Settings: Detect finds the (pretend) project' ($f.TxtProject.Text -eq $old) $f.TxtProject.Text
+            Assert-Test 'Settings: Docker on starts blank (this PC) in the demo' ($f.TxtDocker.Text -eq '' -and $f.HintDocker.Visibility -eq 'Visible' -and -not $f.ClrDocker.IsEnabled)
+            Invoke-Click $f.BtnTestDocker
+            Assert-Test 'Settings: Test Docker answers' ($f.TxtDockerNote.Text -like "this PC's Docker answered*") $f.TxtDockerNote.Text
+            $f.TxtPathMap.Text = '/volume1/homes/me = C:\Temp'
+            Assert-Test 'Settings: NAS paths box takes text, Clear on' ($f.ClrPathMap.IsEnabled -and $f.HintPathMap.Visibility -eq 'Collapsed')
+            Invoke-Click $f.ClrPathMap
+            Assert-Test 'Settings: NAS paths Clear empties it' ($f.TxtPathMap.Text -eq '')
             Invoke-Click $f.BtnTestJf
             Assert-Test 'Settings: Test Jellyfin answers' ($f.TxtTestJf.Text -like 'Jellyfin answered*') $f.TxtTestJf.Text
             Invoke-Click $f.BtnSave
@@ -101,7 +108,7 @@ $script:TestTimer.Add_Tick({
             $script:T.Wait = 0
             switch ($script:T.Step) {
                 0 {
-                    Assert-Test 'title bar shows the version' ($script:Window.Title -like 'Container Theme Picker v1.00*') $script:Window.Title
+                    Assert-Test 'title bar shows the version' ($script:Window.Title -like "Container Theme Picker v$($script:AppVersion)*") $script:Window.Title
                     Assert-Test 'window icon has every size' ($script:Window.Icon.Decoder.Frames.Count -ge 8) $script:Window.Icon.Decoder.Frames.Count
                     Assert-Test 'themes came from GitHub' ($script:Catalogue.Source -like 'https://raw.githubusercontent.com/*') $script:Catalogue.Source
                     Assert-Test 'gallery has every theme' ($ui.PanelThemes.Children.Count -eq $script:Catalogue.Themes.Count -and $script:Catalogue.Themes.Count -ge 30) $ui.PanelThemes.Children.Count

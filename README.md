@@ -6,7 +6,7 @@
 
 Pick one theme.park theme for all your Docker apps and Jellyfin, see it first, then apply it in one go.
 
-![Version](https://img.shields.io/badge/version-v1.00-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D6) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE) ![Licence](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/jason4bury/Container-Theme-Picker)
+![Version](https://img.shields.io/badge/version-v1.01-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D6) ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE) ![Licence](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/jason4bury/Container-Theme-Picker)
 
 ## ✨ Features
 
@@ -24,6 +24,10 @@ Container Theme Picker is a PowerShell/WPF app for Windows. [theme.park](https:/
 - **Master folders are safe**: if your compose file sits in a folder of `Env_*` templates with no `.env` (a master copy you copy from), it never writes a `.env` there. It offers to change the theme in the `Env_*` templates instead, after asking.
 - **Undo last change**: every file it changes (and Jellyfin's old CSS) is backed up first, so **Undo last change** puts it all back.
 - **Recreate with a log**: recreating runs `docker compose -p <project> -f <file> up -d --no-deps --force-recreate <apps>` for just the apps that changed, with Docker's output in the log box.
+- **Stacks on a NAS**: **Docker on** in Settings points every docker command (Running, Detect, Recreate) at another machine, such as a Synology over SSH (`ssh://user@nas:port`) or a docker context. The compose file and `.env` are still read through your mapped drive.
+- **Safe recreating**: it refuses to recreate when the chosen Docker doesn't run those apps in your project (that would make new copies instead of changing yours), or when Docker on is this PC but the compose file uses NAS-only folders such as `/volume1/...`.
+- **NAS paths**: say where a NAS folder is on this PC (`/volume1/homes/me = J:\`) and the hotio scripts on the NAS are checked and updated through that drive. Detect fills it in for you.
+- **Duplicate lines**: an app with the same environment line twice (two `DOCKER_MODS` lines, say) is flagged, because Docker uses only the last one.
 - **Light, dark or the same as Windows**, slim scroll bars, Help (F1) and About. It remembers the window's size and place.
 
 ## 🖼️ Screenshots
@@ -42,12 +46,12 @@ Container Theme Picker is a PowerShell/WPF app for Windows. [theme.park](https:/
 
 - Windows 10 or 11.
 - Windows PowerShell 5.1 (built into Windows) with .NET Framework 4.7.2 or later.
-- Docker Desktop (or another `docker` with `docker compose`) on this PC to see which containers are running and to recreate them. Without it the tool can still read and change your files; you recreate the containers yourself.
+- The `docker` command with `docker compose` on this PC (Docker Desktop, or just the Docker CLI) to see which containers are running and to recreate them. For a stack on a NAS, Docker on the NAS reachable over SSH with a key (Help > More says how to set it up on a Synology). Without Docker the tool can still read and change your files; you recreate the containers yourself.
 - Optional: a Jellyfin server and an API key (Dashboard > API Keys).
 
 ## 📦 Installation
 
-1. Download `Container-Theme-Picker-v1.00.zip` from the [latest release](../../releases/latest) and unzip it wherever you like to keep it.
+1. Download `Container-Theme-Picker-v1.01.zip` from the [latest release](../../releases/latest) and unzip it wherever you like to keep it.
 2. Double-click **Container Theme Picker.cmd** in the unzipped folder. It makes a **Container Theme Picker** shortcut there and in the Start menu, and starts the tool. From then on, use the shortcut, the Start menu or a pinned taskbar button.
 
 Nothing is installed and no Windows settings are changed. The shortcut runs the script with PowerShell's execution policy bypassed for that run only.
@@ -77,13 +81,13 @@ Double-click **Build.cmd** in the repo folder. It reads `build.json`, checks eve
 
 ## ⚙️ Configuration
 
-**Settings** has the compose file, the `.env` file (blank means the one beside the compose file) and the project name (each with Clear; **Browse...** and **Detect**, which asks `docker compose ls`), Jellyfin's address and API key (each with Clear, and **Test**, which only reads), and the look (Light, Dark or the same as Windows). Settings stays open after Save.
+**Settings** has the compose file, the `.env` file (blank means the one beside the compose file) and the project name (each with Clear; **Browse...** and **Detect**, which asks `docker compose ls`), **Docker on** (blank for this PC, `ssh://user@nas:port` for a NAS, or a docker context's name; **Test** only reads) and **NAS paths** (such as `/volume1/homes/me = J:\`), Jellyfin's address and API key (each with Clear, and **Test**, which only reads), and the look (Light, Dark or the same as Windows). Settings stays open after Save.
 
 It starts blank: no compose file until you pick one.
 
 **Where settings live:** your settings are in `%APPDATA%\Container Theme Picker\settings.json` (the Jellyfin API key in it is encrypted for your Windows account). The backups that Undo uses are in `%APPDATA%\Container Theme Picker\history\`, one folder per change, the last good copy of the theme list and colours is in `cache\`, and the log is `Container Theme Picker.log` beside them. They stay on your PC and are never inside the repo or the `Builds\` folder, so rebuilding or updating can't touch them.
 
-**What it sends:** it reads theme lists, CSS and hotio scripts from theme.park's GitHub repo and theme-park.dev, talks to the Jellyfin you set up, and runs `docker` on this PC. Nothing else.
+**What it sends:** it reads theme lists, CSS and hotio scripts from theme.park's GitHub repo and theme-park.dev, talks to the Jellyfin you set up, and runs `docker` on this PC (which, with Docker on set, talks to that machine over SSH). Nothing else.
 
 ## 📝 Changelog
 

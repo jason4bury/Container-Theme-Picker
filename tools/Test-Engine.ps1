@@ -307,6 +307,67 @@ THEME_SONARR=dracula
     $ra = Get-RecreateArguments 'ctp-test' $composePath $envPath @('radarr', 'lidarr')
     Assert-That 'recreate arguments' (($ra -join ' ') -eq "compose -p ctp-test -f $composePath --env-file $envPath up -d --no-deps --force-recreate radarr lidarr")
 
+    # ---------------------------------------------------------------- Docker on another machine (v1.01)
+    $ra = Get-RecreateArguments 'media' $composePath $envPath @('radarr') 'ssh://admin@192.168.0.10:24'
+    Assert-That 'recreate arguments: Docker over SSH' (($ra -join ' ') -eq "-H ssh://admin@192.168.0.10:24 compose -p media -f $composePath --env-file $envPath up -d --no-deps --force-recreate radarr") ($ra -join ' ')
+    Assert-That 'docker options: this PC, address, context' ((@(Get-DockerHostArgs '').Count -eq 0) -and ((Get-DockerHostArgs 'ssh://a@b:24') -join ' ') -eq '-H ssh://a@b:24' -and ((Get-DockerHostArgs 'nas') -join ' ') -eq '--context nas')
+    Assert-That 'docker label' ((Get-DockerLabel '') -eq "this PC's Docker" -and (Get-DockerLabel 'ssh://admin@192.168.0.10:24') -like '*192.168.0.10 (over SSH)')
+    $maps = ConvertFrom-PathMapText '/volume1/homes/me = J:\ ; /volume1 = \\nas\volume1'
+    Assert-That 'path map: two pairs, longest first' ($maps.Count -eq 2 -and $maps[0].Remote -eq '/volume1/homes/me')
+    Assert-That 'path map: NAS path to drive' ((Convert-HostPath '/volume1/homes/me/themes/hotio/98-themepark-radarr' $maps) -eq 'J:\themes\hotio\98-themepark-radarr') (Convert-HostPath '/volume1/homes/me/themes/hotio/98-themepark-radarr' $maps)
+    Assert-That 'path map: other folder to share' ((Convert-HostPath '/volume1/docker/x' $maps) -eq '\\nas\volume1\docker\x')
+    Assert-That 'path map: only whole folders' ((Convert-HostPath '/volume10/x' $maps) -eq '/volume10/x' -and (Convert-HostPath '/volume1/homes/meme/x' $maps) -eq '\\nas\volume1\homes\meme\x')
+    Assert-That 'path map: no mapping, no change' ((Convert-HostPath '/srv/x' @()) -eq '/srv/x' -and (Convert-HostPath '/98-themepark-x' (ConvertFrom-PathMapText '')) -eq '/98-themepark-x' -and (Convert-HostPath 'C:\x' $maps) -eq 'C:\x')
+    Assert-That 'path map: bad lines skipped' ((ConvertFrom-PathMapText "nonsense`nJ:\ = /volume1").Count -eq 0)
+
+    $nasDir = Join-Path $work 'nas'
+    New-Item -ItemType Directory -Path $nasDir | Out-Null
+    $nasCompose = Join-Path $nasDir 'docker-compose.yml'
+    [IO.File]::WriteAllText($nasCompose, @'
+services:
+  lazylibrarian:
+    image: lscr.io/linuxserver/lazylibrarian
+    environment:
+      - DOCKER_MODS=linuxserver/mods:lazylibrarian-ffmpeg
+      - DOCKER_MODS=ghcr.io/themepark-dev/theme.park:lazylibrarian
+      - TP_THEME=${THEME}
+    volumes:
+      - ${CONFIGS}/lazylibrarian:/config
+  radarr:
+    image: ghcr.io/hotio/radarr
+    environment:
+      - TP_HOTIO=true
+      - TP_THEME=${THEME}
+    volumes:
+      - ${HOTIO}/98-themepark-radarr:/etc/cont-init.d/98-themepark
+  whoami:
+    image: traefik/whoami
+    volumes:
+      - ./data:/data
+'@)
+    $nasVars = @{ THEME = 'dark'; CONFIGS = '/volume1/docker'; HOTIO = '/volume1/homes/me/themes/hotio' }
+    $nc = Read-ComposeFile $nasCompose
+    $nt = @(Get-ThemedServices $nc $nasVars $nasDir)
+    $lz = $nt | Where-Object Name -eq 'lazylibrarian'
+    Assert-That 'duplicate key found (DOCKER_MODS twice)' ((@($lz.Duplicates) -join ',') -eq 'DOCKER_MODS') (@($lz.Duplicates) -join ',')
+    Assert-That 'duplicate key: the last line counts, so it is a theme.park mod' ($lz.Kind -eq 'mod' -and $lz.App -eq 'lazylibrarian') "$($lz.Kind) $($lz.App)"
+    Assert-That 'no duplicates elsewhere' (@(($nt | Where-Object Name -eq 'radarr').Duplicates).Count -eq 0)
+    $ho = @(Get-HostOnlyPaths $nc $nasVars @())
+    Assert-That 'NAS-only folders found' ($ho.Count -eq 2 -and $ho[0] -eq 'lazylibrarian: /volume1/docker/lazylibrarian') ($ho -join '; ')
+    Assert-That 'NAS-only folders: only the given services' (@(Get-HostOnlyPaths $nc $nasVars @('whoami')).Count -eq 0)
+    $safe = Test-RecreateSafe -Project 'media' -Services @('radarr') -States @{ radarr = 'running' } -DockerOn '' -HostOnlyPaths $ho
+    Assert-That 'recreate refused: NAS folders with Docker on this PC' ($safe.Refuse -like 'Nothing was recreated. Docker on is this PC (blank)*') $safe.Refuse
+    $safe = Test-RecreateSafe -Project 'media' -Services @('radarr') -States @{ radarr = 'running' } -DockerOn 'desktop-linux' -HostOnlyPaths $ho
+    Assert-That 'recreate refused: NAS folders with the Docker Desktop context' ($safe.Refuse -like 'Nothing was recreated. Docker on is this PC (desktop-linux)*') $safe.Refuse
+    $safe = Test-RecreateSafe -Project 'media' -Services @('radarr', 'lidarr') -States @{} -DockerOn 'ssh://a@nas:24' -HostOnlyPaths $ho
+    Assert-That 'recreate refused: none of the apps on that Docker' ($safe.Refuse -like '*has no containers in the project "media"*') $safe.Refuse
+    $safe = Test-RecreateSafe -Project 'media' -Services @('radarr') -States $null -DockerOn 'ssh://a@nas:24' -HostOnlyPaths $ho
+    Assert-That "recreate refused: Docker couldn't be asked" ($safe.Refuse -like "*couldn't be asked*") $safe.Refuse
+    $safe = Test-RecreateSafe -Project 'media' -Services @('radarr', 'lidarr') -States @{ radarr = 'running' } -DockerOn 'ssh://a@nas:24' -HostOnlyPaths $ho
+    Assert-That 'recreate allowed, one app to be made new' (-not $safe.Refuse -and (@($safe.Missing) -join ',') -eq 'lidarr') "$($safe.Refuse) / $(@($safe.Missing) -join ',')"
+    $safe = Test-RecreateSafe -Project 'demo' -Services @('whoami') -States @{ whoami = 'running' } -DockerOn '' -HostOnlyPaths @()
+    Assert-That 'recreate allowed on this PC with PC folders' (-not $safe.Refuse)
+
     if ($Online) {
         $cat = Update-ThemeCatalogue
         Assert-That "online: theme.park list from GitHub ($($cat.Themes.Count) themes)" ($cat.Themes.Count -ge 30 -and $cat.Source -like 'https://raw.githubusercontent.com/*') $cat.Source

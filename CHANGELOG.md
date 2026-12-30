@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.01] - 2026-12-30
+Stacks that run on a NAS.
+
+### Added
+- Settings > Docker on: blank for this PC, `ssh://user@host:port` for a NAS (such as a Synology over SSH), or a docker context's name. Every docker command (Running, Detect, Recreate) uses it. **Test** asks that Docker for its version and the project it runs from your compose file.
+- Settings > NAS paths (such as `/volume1/homes/me = J:\`): hotio scripts on the NAS are checked and updated through your mapped drive. Detect fills it in when Docker is on a NAS.
+- Detect finds the project on a NAS by the compose file's name.
+- A warning in How (and the status line) when an app has the same environment line twice, such as two `DOCKER_MODS` lines: Docker uses only the last one.
+- Help > More: setting up SSH and Docker on a Synology, step by step.
+
+### Fixed
+- Recreate could make new copies of a NAS stack on this PC's Docker Desktop. It now refuses when the chosen Docker doesn't run those apps in the project, and when Docker on is this PC but the compose file uses NAS-only folders (`/volume1/...`, `/share/...`, `/mnt/user/...`). It checks again just before running.
+- With a key written twice, the last one now counts (as in docker compose), so a theme.park mod on the second `DOCKER_MODS` line is found.
 ## [1.00] - 2026-12-27
 First release.
 
