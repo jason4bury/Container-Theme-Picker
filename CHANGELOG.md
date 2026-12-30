@@ -12,7 +12,9 @@ Stacks that run on a NAS.
 ### Added
 - Settings > Docker on: blank for this PC, `ssh://user@host:port` for a NAS (such as a Synology over SSH), or a docker context's name. Every docker command (Running, Detect, Recreate) uses it. **Test** asks that Docker for its version and the project it runs from your compose file.
 - Settings > NAS paths (such as `/volume1/homes/me = J:\`): hotio scripts on the NAS are checked and updated through your mapped drive. Detect fills it in when Docker is on a NAS.
-- Detect finds the project on a NAS by the compose file's name.
+- Detect finds the project on a NAS by the compose file's name (also when Synology lists the file twice, as /var/services/homes/... and /volume1/homes/...).
+- With Docker on the NAS over SSH, Recreate runs `docker compose` on the NAS itself (`ssh ... docker compose -f /volume1/.../docker-compose.yml ...`), using NAS paths: compose reads `env_file` and other files with the NAS's own paths, which don't exist on this PC.
+- Recreate leaves out apps that Docker has no container for (recreating would start them) and says so.
 - A warning in How (and the status line) when an app has the same environment line twice, such as two `DOCKER_MODS` lines: Docker uses only the last one.
 - Help > More: setting up SSH and Docker on a Synology, step by step.
 

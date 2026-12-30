@@ -320,6 +320,26 @@ THEME_SONARR=dracula
     Assert-That 'path map: no mapping, no change' ((Convert-HostPath '/srv/x' @()) -eq '/srv/x' -and (Convert-HostPath '/98-themepark-x' (ConvertFrom-PathMapText '')) -eq '/98-themepark-x' -and (Convert-HostPath 'C:\x' $maps) -eq 'C:\x')
     Assert-That 'path map: bad lines skipped' ((ConvertFrom-PathMapText "nonsense`nJ:\ = /volume1").Count -eq 0)
 
+    $jm = ConvertFrom-PathMapText '/volume1/homes/me = J:\'
+    Assert-That 'PC path to NAS path' ((ConvertTo-HostPath 'J:\docker-compose.yml' $jm) -eq '/volume1/homes/me/docker-compose.yml' -and (ConvertTo-HostPath 'j:\env\a\.env' $jm) -eq '/volume1/homes/me/env/a/.env') (ConvertTo-HostPath 'J:\docker-compose.yml' $jm)
+    Assert-That 'PC path to NAS path: not mapped' ((ConvertTo-HostPath 'K:\x.yml' $jm) -eq '' -and (ConvertTo-HostPath 'J:\x' (ConvertFrom-PathMapText '')) -eq '')
+    $st = Get-SshTarget 'ssh://admin@192.168.0.10:24'
+    Assert-That 'ssh target' ($st.User -eq 'admin' -and $st.Host -eq '192.168.0.10' -and $st.Port -eq '24' -and $null -eq (Get-SshTarget 'nas'))
+    Assert-That 'shell word' ((ConvertTo-ShellWord "it's") -eq "'it'\''s'")
+    $nasEnv = Join-Path $work 'nas-env.env'; [IO.File]::WriteAllText($nasEnv, "THEME=dark`n")
+    $em = ConvertFrom-PathMapText "/volume1/homes/me = $work"
+    $rc = Get-RecreateCommand -Project 'media' -ComposePath (Join-Path $work 'docker-compose.yml') -EnvPath $nasEnv -Services @('radarr', 'sonarr') -DockerOn 'ssh://admin@192.168.0.10:24' -Maps $em
+    Assert-That 'recreate over SSH runs compose on the NAS' ($rc.Exe -eq 'ssh' -and -not $rc.Error -and $rc.Args[-1] -eq "docker compose -p 'media' -f '/volume1/homes/me/docker-compose.yml' --env-file '/volume1/homes/me/nas-env.env' up -d --no-deps --force-recreate 'radarr' 'sonarr'" -and ($rc.Args[0..5] -join ' ') -eq '-o BatchMode=yes -o ConnectTimeout=15 -p 24') "$($rc.Error) $($rc.Args -join ' | ')"
+    $rc = Get-RecreateCommand -Project 'media' -ComposePath 'K:\docker-compose.yml' -EnvPath '' -Services @('radarr') -DockerOn 'ssh://admin@nas:24' -Maps $jm
+    Assert-That 'recreate over SSH refused without NAS paths' ($rc.Error -like "Nothing was recreated: Settings > NAS paths*") $rc.Error
+    $rc = Get-RecreateCommand -Project 'ctp-test' -ComposePath $composePath -EnvPath $envPath -Services @('radarr') -DockerOn '' -Maps @()
+    Assert-That 'recreate on this PC: docker as before' ($rc.Exe -eq 'docker' -and ($rc.Args -join ' ') -eq "compose -p ctp-test -f $composePath --env-file $envPath up -d --no-deps --force-recreate radarr")
+    $ls = @([pscustomobject]@{ Name = 'media'; ConfigFiles = '/var/services/homes/me/docker-compose.yml,/volume1/homes/me/docker-compose.yml' })
+    $pick = Select-ComposeProject $ls 'J:\docker-compose.yml' 'ssh://me@nas:24'
+    Assert-That 'detect: one project listing its file twice (Synology)' ($pick.Name -eq 'media' -and $pick.RemoteFile -eq '/volume1/homes/me/docker-compose.yml' -and -not $pick.Error) "$($pick.Name) $($pick.RemoteFile) $($pick.Error)"
+    $ls += [pscustomobject]@{ Name = 'other'; ConfigFiles = '/volume1/other/docker-compose.yml' }
+    Assert-That 'detect: two projects, same file name: asks' ((Select-ComposeProject $ls 'J:\docker-compose.yml' 'ssh://me@nas:24').Error -like 'More than one project*')
+
     $nasDir = Join-Path $work 'nas'
     New-Item -ItemType Directory -Path $nasDir | Out-Null
     $nasCompose = Join-Path $nasDir 'docker-compose.yml'

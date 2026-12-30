@@ -1300,11 +1300,20 @@ function Find-ComposeProject {
     $r = Invoke-Docker @('compose', 'ls', '--all', '--format', 'json') -DockerOn $DockerOn
     if ($r.Code -ne 0) { $res.Error = ([string]$r.Err).Trim(); return $res }
     if (-not $r.Out.Trim()) { return $res }
+    $list = ConvertFrom-Json $r.Out    # PowerShell 5.1 gives a JSON array back as one object: unroll it below
+    return (Select-ComposeProject @($list) $ComposePath $DockerOn)
+}
+
+function Select-ComposeProject($List, [string]$ComposePath, [string]$DockerOn) {
+    <# Find-ComposeProject's choice from docker compose ls's list (Name, ConfigFiles). A Windows path must be
+       this file; on another machine the file is matched by its name. One project can list the same file
+       twice (Synology: /var/services/homes/me/... and /volume1/homes/me/...): the /volume one is kept. #>
+    $res = [pscustomobject]@{ Name = ''; RemoteFile = ''; Error = '' }
     $want = Get-LongPath $ComposePath
     $leaf = Split-Path -Leaf $ComposePath
-    $list = ConvertFrom-Json $r.Out    # PowerShell 5.1 gives a JSON array back as one object: unroll it below
     $byName = @()
-    foreach ($p in $list) {
+    foreach ($p in @($List)) {
+        if (-not $p) { continue }
         foreach ($f in ([string]$p.ConfigFiles -split ',')) {
             $f = $f.Trim()
             if ($f -match '^[A-Za-z]:\\|^\\\\') {
@@ -1312,8 +1321,72 @@ function Find-ComposeProject {
             } elseif ($f.StartsWith('/') -and ($f -split '/')[-1] -ieq $leaf) { $byName += [pscustomobject]@{ Name = [string]$p.Name; File = $f } }
         }
     }
-    if (([string]$DockerOn).Trim() -and $byName.Count -eq 1) { $res.Name = $byName[0].Name; $res.RemoteFile = $byName[0].File }
-    elseif ($byName.Count -gt 1) { $res.Error = "More than one project there uses a file called ${leaf}: $(($byName | ForEach-Object { $_.Name }) -join ', '). Type the project's name." }
+    $names = @($byName | ForEach-Object { $_.Name } | Select-Object -Unique)
+    if (([string]$DockerOn).Trim() -and $names.Count -eq 1) {
+        $pick = @($byName | Sort-Object { if ($_.File -match $script:HostOnlyPathPattern) { 0 } else { 1 } })[0]
+        $res.Name = $pick.Name; $res.RemoteFile = $pick.File
+    }
+    elseif ($names.Count -gt 1) { $res.Error = "More than one project there uses a file called ${leaf}: $($names -join ', '). Type the project's name." }
+    return $res
+}
+
+function ConvertTo-HostPath([string]$Path, $Maps) {
+    <# The other way from Convert-HostPath: a path on this PC (J:\docker-compose.yml) as the Docker machine
+       sees it (/volume1/homes/me/docker-compose.yml), or '' when no mapping covers it. #>
+    if (-not $Path) { return '' }
+    $full = $Path.TrimEnd('\')
+    foreach ($m in @($Maps | Sort-Object { $_.Local.Length } -Descending)) {
+        if (-not $m -or -not $m.Remote -or -not $m.Local) { continue }
+        $loc = $m.Local.TrimEnd('\')
+        if ($full -ieq $loc) { return $m.Remote }
+        if ($full.StartsWith($loc + '\', [StringComparison]::OrdinalIgnoreCase)) { return $m.Remote + '/' + ($full.Substring($loc.Length + 1) -replace '\\', '/') }
+    }
+    return ''
+}
+
+function Get-SshTarget([string]$DockerOn) {
+    <# User, Host and Port from ssh://user@host:port, or $null when Docker on isn't an ssh:// address. #>
+    $m = [regex]::Match(([string]$DockerOn).Trim(), '^ssh://(?:([^@/]+)@)?([^:/]+)(?::(\d+))?/?$')
+    if (-not $m.Success) { return $null }
+    return [pscustomobject]@{ User = $m.Groups[1].Value; Host = $m.Groups[2].Value; Port = $m.Groups[3].Value }
+}
+
+function ConvertTo-ShellWord([string]$Text) {
+    <# One word for the Linux shell on the NAS: 'single quoted', with ' inside written as '\''. #>
+    return "'" + ($Text -replace "'", "'\''") + "'"
+}
+
+function Get-RecreateCommand {
+    <# How to recreate the services: Exe and Args to run, Display (the command in words) and Error.
+       With Docker on the NAS over SSH, docker compose runs ON the NAS (ssh ... docker compose ...), with the
+       NAS's own paths for the compose and .env files: compose reads env_file and other files itself, and on
+       this PC those NAS paths (/volume1/...) don't exist. NAS paths in Settings says where they are. #>
+    param([string]$Project, [string]$ComposePath, [string]$EnvPath, [string[]]$Services, [string]$DockerOn = $script:DockerHost, $Maps)
+    $res = [pscustomobject]@{ Exe = 'docker'; Args = @(); Display = ''; Error = '' }
+    $ssh = Get-SshTarget $DockerOn
+    if (-not $ssh) {
+        $res.Args = @(Get-RecreateArguments $Project $ComposePath $EnvPath $Services $DockerOn)
+        $res.Display = 'docker ' + (($res.Args | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' ')
+        return $res
+    }
+    $rc = ConvertTo-HostPath $ComposePath $Maps
+    if (-not $rc) { $res.Error = "Nothing was recreated: Settings > NAS paths doesn't say where $ComposePath is on the NAS (such as /volume1/homes/me = $(Split-Path -Parent $ComposePath)). docker compose has to run on the NAS with the NAS's own paths."; return $res }
+    $words = @('docker', 'compose')
+    if ($Project) { $words += @('-p', (ConvertTo-ShellWord $Project)) }
+    $words += @('-f', (ConvertTo-ShellWord $rc))
+    if ($EnvPath -and (Test-Path -LiteralPath $EnvPath -PathType Leaf)) {
+        $re = ConvertTo-HostPath $EnvPath $Maps
+        if (-not $re) { $res.Error = "Nothing was recreated: Settings > NAS paths doesn't say where $EnvPath is on the NAS."; return $res }
+        $words += @('--env-file', (ConvertTo-ShellWord $re))
+    }
+    $words += @('up', '-d', '--no-deps', '--force-recreate') + @($Services | ForEach-Object { ConvertTo-ShellWord $_ })
+    $remote = $words -join ' '
+    $a = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15')
+    if ($ssh.Port) { $a += @('-p', $ssh.Port) }
+    if ($ssh.User) { $a += @('-l', $ssh.User) }
+    $res.Exe = 'ssh'
+    $res.Args = @($a + @($ssh.Host, '--', $remote))
+    $res.Display = "ssh $(if ($ssh.Port) { "-p $($ssh.Port) " })$(if ($ssh.User) { "$($ssh.User)@" })$($ssh.Host) $remote"
     return $res
 }
 
@@ -1908,7 +1981,7 @@ linuxserver containers with the theme.park mod download theme.park's newest mod 
 - Save keeps Settings open; Close shuts it. Your apps are read again when it closes.
 ## Docker
 - Every docker command (Running, Detect, Recreate) goes to the Docker in Settings > Docker on. Blank means this PC's Docker (Docker Desktop). For a NAS, type ssh://user@address:port (such as ssh://admin@192.168.1.10:22). A docker context's name works too.
-- With a NAS, the compose file and .env are still read through your mapped drive (such as J:\), and the containers and their /volume1/... folders are on the NAS.
+- With a NAS over SSH, the list is read through your mapped drive (such as J:\), and Recreate runs docker compose on the NAS itself (ssh ... docker compose -f /volume1/.../docker-compose.yml ...), because compose reads env_file and other files with the NAS's own paths. NAS paths must say where the compose file's folder is on this PC.
 - Docker isn't needed to change files: without it the Running column shows "?" and it can't recreate.
 - Never Recreate a NAS stack with Docker on blank: it would make new copies of your apps on this PC. The tool refuses when it sees NAS folders such as /volume1/....
 ## NAS paths
@@ -3216,13 +3289,12 @@ function Request-Recreate([string[]]$Services, [string]$Why) {
     $proj = $script:Settings.Project
     if (-not $proj) { [void](Show-AppMessage "$Why`n`nSet the project name in Settings (Detect) so they can be recreated from here, or run docker compose up -d yourself."); return $false }
     $dockerOn = $script:Settings.DockerHost
-    $args2 = Get-RecreateArguments $proj $script:Stack.ComposePath $script:Stack.EnvPath $Services $dockerOn
-    $cmd = 'docker ' + (($args2 | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' ')
     # Safety first: never make new copies of the apps on a Docker that doesn't run them (such as this PC's
     # Docker Desktop for a stack that lives on a NAS). Checked here from what was last read, and again,
-    # fresh, just before docker compose runs.
+    # fresh, just before docker compose runs. Apps that Docker has no container for are left out: recreating
+    # would start them, and they aren't running now.
     $hostOnly = if ($script:DemoMode) { @() } else { @(Get-HostOnlyPaths $script:Stack.Compose $script:Stack.Vars $Services) }
-    $missingNote = ''
+    $leftOut = ''
     if (-not $script:DemoMode) {
         $states = if ($script:StateResult) { $script:StateResult.States } else { $null }
         $pre = Test-RecreateSafe -Project $proj -Services $Services -States $states -DockerOn $dockerOn -HostOnlyPaths $hostOnly
@@ -3231,13 +3303,19 @@ function Request-Recreate([string[]]$Services, [string]$Why) {
             [void](Show-AppMessage "$Why`n`n$($pre.Refuse)")
             return $false
         }
-        if (@($pre.Missing).Count -and $null -ne $states) { $missingNote = "`n`n$(@($pre.Missing) -join ', ') $(if (@($pre.Missing).Count -eq 1) { "isn't" } else { "aren't" }) on $(Get-DockerLabel $dockerOn) yet, so $(if (@($pre.Missing).Count -eq 1) { 'it' } else { 'they' }) will be made new." }
+        if (@($pre.Missing).Count -and $null -ne $states) {
+            $Services = @($Services | Where-Object { $_ -notin @($pre.Missing) })
+            $leftOut = "`n`nLeft out, because $(Get-DockerLabel $dockerOn) has no container for $(if (@($pre.Missing).Count -eq 1) { 'it' } else { 'them' }) (recreating would start $(if (@($pre.Missing).Count -eq 1) { 'it' } else { 'them' })): $(@($pre.Missing) -join ', '). Their files are changed, so they get the theme when you start them."
+        }
     }
-    if (-not (Show-AppMessage "$Why`n`nRecreate $(Get-Plural $Services.Count 'container' 'containers') on $(Get-DockerLabel $dockerOn) now?`n`n$script:Dot $($Services -join "`n$script:Dot ")$missingNote`n`nEach one stops for a moment while it's made again; its settings and data are kept. This runs:`n$cmd" -YesText 'Recreate now' -NoText 'Not now')) {
+    $rc = Get-RecreateCommand -Project $proj -ComposePath $script:Stack.ComposePath -EnvPath $script:Stack.EnvPath -Services $Services -DockerOn $dockerOn -Maps (ConvertFrom-PathMapText $script:Settings.PathMap)
+    if ($rc.Error -and -not $script:DemoMode) { Set-Status 'Not recreated: see the message.' 'Warn'; [void](Show-AppMessage "$Why`n`n$($rc.Error)"); return $false }
+    $cmd = $rc.Display
+    if (-not (Show-AppMessage "$Why`n`nRecreate $(Get-Plural $Services.Count 'container' 'containers') on $(Get-DockerLabel $dockerOn) now?`n`n$script:Dot $($Services -join "`n$script:Dot ")$leftOut`n`nEach one stops for a moment while it's made again; its settings and data are kept. This runs:`n$cmd" -YesText 'Recreate now' -NoText 'Not now')) {
         Set-Status 'Not recreated. The change takes effect when you recreate them (docker compose up -d).'
         return $false
     }
-    $data = @{ Args = $args2; Project = $proj; Services = $Services; DockerOn = $dockerOn; HostOnly = $hostOnly }
+    $data = @{ Exe = $rc.Exe; Args = $rc.Args; Project = $proj; Services = $Services; DockerOn = $dockerOn; HostOnly = $hostOnly }
     Add-LogLine "> $cmd"
     Start-Work -Kind 'recreate' -Status "Recreating $(Get-Plural $Services.Count 'container' 'containers')..." -Data $data -Work {
         param($D, $Sync)
@@ -3245,14 +3323,15 @@ function Request-Recreate([string[]]$Services, [string]$Why) {
         if (-not $script:DemoMode) {
             $check = Test-RecreateSafe -Project $D.Project -Services $D.Services -States (Get-ContainerStates $D.Project) -DockerOn $D.DockerOn -HostOnlyPaths $D.HostOnly
             if ($check.Refuse) { Write-AppLog $check.Refuse; throw $check.Refuse }
+            if (@($check.Missing).Count) { $m = "Nothing was recreated: $(Get-DockerLabel $D.DockerOn) no longer has $(@($check.Missing) -join ', ') (it changed since the list was read). Read again (F5) and try again."; Write-AppLog $m; throw $m }
         }
         if ($script:DemoMode) {
             foreach ($s in $D.Services) { Start-Sleep -Milliseconds 350; [void]$Sync.Log.Add(" Container $s  Recreate"); Start-Sleep -Milliseconds 250; [void]$Sync.Log.Add(" Container $s  Started") }
             [void]$Sync.Log.Add('(The demo only pretends: no real container was touched.)')
             return 0
         }
-        $exe = (Get-Command docker -ErrorAction SilentlyContinue).Source
-        if (-not $exe) { throw "Docker isn't installed on this PC (no docker command)." }
+        $exe = (Get-Command $D.Exe -ErrorAction SilentlyContinue).Source
+        if (-not $exe) { throw $(if ($D.Exe -eq 'ssh') { "There's no ssh command on this PC (Windows: Settings > System > Optional features > OpenSSH Client)." } else { "Docker isn't installed on this PC (no docker command)." }) }
         $ErrorActionPreference = 'Continue'
         & $exe @($D.Args) 2>&1 | ForEach-Object { [void]$Sync.Log.Add(([string]$_).TrimEnd()) }
         $code = $LASTEXITCODE
