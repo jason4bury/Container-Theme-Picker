@@ -18,6 +18,9 @@ Stacks that run on a NAS.
 - A warning in How (and the status line) when an app has the same environment line twice, such as two `DOCKER_MODS` lines: Docker uses only the last one.
 - Help > More: setting up SSH and Docker on a Synology, step by step.
 
+### Changed
+- Clearer words in the list, each with a tooltip: Running says Running, Exited, No container (was "not made"), Unknown (was "?"), and Reachable / Not reachable for Jellyfin; Script says Script up to date, Script update available (was "Newer version"), Script file missing, Script folder unknown (was "Not on this PC"), Couldn't check script and No script mounted; How says Theme setting only (was "TP_THEME only"); "..." is now Checking....
+
 ### Fixed
 - Recreate could make new copies of a NAS stack on this PC's Docker Desktop. It now refuses when the chosen Docker doesn't run those apps in the project, and when Docker on is this PC but the compose file uses NAS-only folders (`/volume1/...`, `/share/...`, `/mnt/user/...`). It checks again just before running.
 - With a key written twice, the last one now counts (as in docker compose), so a theme.park mod on the second `DOCKER_MODS` line is found.

@@ -1881,9 +1881,9 @@ Start the app with -Demo (powershell -File Container-Theme-Picker.ps1 -Demo). It
 - Every service in the compose file that theme.park themes is listed, with Jellyfin (custom CSS) as its own row at the bottom.
 - App: the service's name, and the theme.park app it uses (for example radarr).
 - Theme now: the theme it has now, worked out from the .env file. "own" means it has a theme of its own (THEME_<APP>). Hover to see the line from the compose file.
-- How: linuxserver mod (DOCKER_MODS with theme.park:<app>), hotio script (the 98-themepark script mounted into the container), TP_THEME only, or custom CSS (Jellyfin).
+- How: linuxserver mod (DOCKER_MODS with theme.park:<app>), hotio script (the 98-themepark script mounted into the container), Theme setting only (a TP_THEME line and nothing else), or custom CSS (Jellyfin). Hover for more.
 - How says "DOCKER_MODS twice" (in orange) when a service has the same environment line more than once. Docker uses only the last one, so the others are lost: join two DOCKER_MODS lines into one with | between the mods. Hover over it for more.
-- Running: what the Docker in Settings > Docker on says (running, exited ...), "not made" when it has no such container, or "?" when it can't be asked.
+- Running: what the Docker in Settings > Docker on says (running, exited ...), "No container" when it has none for that app (it's in the compose file but not set up), or "Unknown" when Docker can't be asked. For Jellyfin: Reachable or Not reachable. Hover for more.
 - Script: for hotio apps, whether the script file is the same as theme.park's newest one.
 ## Which apps are found
 - A service with a TP_THEME line, or DOCKER_MODS containing theme.park:<app> (also when it's joined with | to other mods), or TP_HOTIO=true with a volume onto /etc/cont-init.d/98-themepark.
@@ -1892,7 +1892,7 @@ Start the app with -Demo (powershell -File Container-Theme-Picker.ps1 -Demo). It
 - Select all and Unselect all: tick or untick every app.
 - Own theme for this app: gives the app you've clicked (highlighted) the theme picked in the gallery, and only that app. See the Own theme page.
 - Back to the shared theme: the clicked app follows the shared theme again.
-- Update scripts: fetches theme.park's newest hotio script for every app whose Script says "Newer version", after backing up the old ones. It asks first.
+- Update scripts: fetches theme.park's newest hotio script for every app whose Script says "Script update available", after backing up the old ones. It asks first.
 - Recreate to get the latest: recreates the ticked apps so they pick up theme.park's newest files. It asks first.
 - Read again (F5, at the top): reads the compose file, the .env and Docker again.
 
@@ -1944,8 +1944,8 @@ Click the app, then Back to the shared theme. THEME_<APP> is taken out of the .e
 === Scripts
 ## hotio scripts
 - hotio containers are themed by theme.park's 98-themepark script, mounted from a folder on your PC (often the folder a HOTIO variable in the .env points to).
-- The Script column compares each one with the newest one in theme.park's GitHub repo: Up to date, or Newer version.
-- Not on this PC means the file's path (such as /volume1/docker/...) is on the NAS, and Settings > NAS paths doesn't say where that folder is on this PC. Add it (such as /volume1/homes/me = J:\) and the scripts are checked and updated through that drive.
+- The Script column compares each one with the newest one in theme.park's GitHub repo: Script up to date, or Script update available (theme.park has a newer one: click Update scripts). Script file missing: there's no file where the compose file says. No script mounted: the app has no 98-themepark volume.
+- Script folder unknown means the file's path (such as /volume1/docker/...) is on the NAS, and Settings > NAS paths doesn't say where that folder is on this PC. Add it (such as /volume1/homes/me = J:\) and the scripts are checked and updated through that drive.
 ## Update scripts
 1. Click Update scripts. It lists the files it will replace and asks first.
 2. The old files are backed up (Undo last change puts them back), and the newest ones are written exactly as theme.park has them (they're Linux scripts, so their line endings are kept).
@@ -2420,7 +2420,7 @@ namespace Ctp {
         void Set<T>(ref T field, T value, string name) { field = value; if (PropertyChanged != null) PropertyChanged(this, new PropertyChangedEventArgs(name)); }
         bool ticked; string name = "", app = "", theme = "", themeTip = "", how = "", howTone = "Soft", running = "", runTone = "Soft", script = "", scriptTone = "Soft", scriptTip = "";
         object swatch;
-        string howTip;   // null: no tooltip (an empty one would show as a little empty box)
+        string howTip, runTip;   // null: no tooltip (an empty one would show as a little empty box)
         public bool Ticked { get { return ticked; } set { Set(ref ticked, value, "Ticked"); } }
         public string Name { get { return name; } set { Set(ref name, value, "Name"); } }
         public string App { get { return app; } set { Set(ref app, value, "App"); } }
@@ -2430,6 +2430,7 @@ namespace Ctp {
         public string HowTip { get { return howTip; } set { Set(ref howTip, value, "HowTip"); } }
         public string HowTone { get { return howTone; } set { Set(ref howTone, value, "HowTone"); } }
         public string Running { get { return running; } set { Set(ref running, value, "Running"); } }
+        public string RunTip { get { return runTip; } set { Set(ref runTip, value, "RunTip"); } }
         public string RunTone { get { return runTone; } set { Set(ref runTone, value, "RunTone"); } }
         public string Script { get { return script; } set { Set(ref script, value, "Script"); } }
         public string ScriptTone { get { return scriptTone; } set { Set(ref scriptTone, value, "ScriptTone"); } }
@@ -2691,7 +2692,7 @@ STYLES
           </StackPanel>
           <Border DockPanel.Dock="Top" BorderBrush="{Line}" BorderThickness="0,0,0,1" Padding="10,4,22,6">
             <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="104"/><ColumnDefinition Width="72"/><ColumnDefinition Width="104"/></Grid.ColumnDefinitions>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="104"/><ColumnDefinition Width="96"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
               <TextBlock Grid.Column="1" Text="App" Style="{StaticResource Head}"/>
               <TextBlock Grid.Column="2" Text="Theme now" Style="{StaticResource Head}"/>
               <TextBlock Grid.Column="3" Text="How" Style="{StaticResource Head}"/>
@@ -2704,7 +2705,7 @@ STYLES
               <ListBox.ItemTemplate>
                 <DataTemplate>
                   <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="104"/><ColumnDefinition Width="72"/><ColumnDefinition Width="104"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="30"/><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="104"/><ColumnDefinition Width="96"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
                     <CheckBox IsChecked="{Binding Ticked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" ToolTip="Tick to change this app"/>
                     <StackPanel Grid.Column="1" Margin="0,0,8,0">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -2715,7 +2716,7 @@ STYLES
                       <TextBlock Text="{Binding Theme}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="120"/>
                     </StackPanel>
                     <TextBlock x:Name="HowText" Grid.Column="3" Text="{Binding How}" VerticalAlignment="Center" Foreground="{Soft}" FontSize="12.5" TextWrapping="Wrap" ToolTip="{Binding HowTip}" Background="Transparent"/>
-                    <TextBlock x:Name="Run" Grid.Column="4" Text="{Binding Running}" VerticalAlignment="Center" FontSize="12.5" Foreground="{Soft}"/>
+                    <TextBlock x:Name="Run" Grid.Column="4" Text="{Binding Running}" VerticalAlignment="Center" FontSize="12.5" Foreground="{Soft}" TextWrapping="Wrap" ToolTip="{Binding RunTip}" Background="Transparent" Margin="0,0,6,0"/>
                     <TextBlock x:Name="Scr" Grid.Column="5" Text="{Binding Script}" VerticalAlignment="Center" FontSize="12.5" Foreground="{Soft}" TextWrapping="Wrap" ToolTip="{Binding ScriptTip}"/>
                   </Grid>
                   <DataTemplate.Triggers>
@@ -2936,23 +2937,24 @@ function Read-Stack {
     foreach ($t in $themed) {
         $r = New-Object Ctp.AppRow
         $r.Name = $t.Name; $r.App = $t.App; $r.Target = $t
-        $r.How = switch ($t.Kind) { 'mod' { 'linuxserver mod' } 'hotio' { 'hotio script' } default { 'TP_THEME only' } }
+        $r.How = switch ($t.Kind) { 'mod' { 'linuxserver mod' } 'hotio' { 'hotio script' } default { 'Theme setting only' } }
+        $r.HowTip = switch ($t.Kind) { 'mod' { 'Themed by theme.park''s linuxserver mod (DOCKER_MODS). It fetches theme.park''s newest files each time the container is made.' } 'hotio' { 'Themed by theme.park''s 98-themepark script, mounted into the container from a folder (see the Script column).' } default { 'Only has a TP_THEME line, with no theme.park mod or script. The theme is set, but the app may need a mod or script to use it.' } }
         if (@($t.Duplicates).Count) {
             $r.How += "`n$(@($t.Duplicates) -join ', ') twice"
             $r.HowTone = 'Warn'
             $r.HowTip = "$($t.Name) has $(@($t.Duplicates) -join ', ') more than once in its environment: section. Docker uses only the last one, so the others are lost." + $(if (@($t.Duplicates) -contains 'DOCKER_MODS') { "`nJoin the mods into one line with | between them, such as DOCKER_MODS=linuxserver/mods:<app>-ffmpeg|ghcr.io/themepark-dev/theme.park:<app>" } else { '' })
         }
         $r.Ticked = -not ($script:Settings.Unticked -contains $t.Name)
-        $r.Running = '...'
-        $r.Script = if ($t.Kind -eq 'hotio') { '...' } else { '' }
+        $r.Running = 'Checking...'
+        $r.Script = if ($t.Kind -eq 'hotio') { 'Checking...' } else { '' }
         Set-RowTheme $r $t
         $script:Rows.Add($r)
     }
     if ($script:Settings.JellyfinUrl) {
         $r = New-Object Ctp.AppRow
-        $r.Name = 'Jellyfin'; $r.App = 'custom CSS (Branding)'; $r.How = 'custom CSS'; $r.IsJellyfin = $true
+        $r.Name = 'Jellyfin'; $r.App = 'custom CSS (Branding)'; $r.How = 'custom CSS'; $r.HowTip = 'Themed by theme.park lines in Jellyfin''s custom CSS (Dashboard > General > Branding).'; $r.IsJellyfin = $true
         $r.Ticked = -not ($script:Settings.Unticked -contains '#jellyfin')
-        $r.Running = '...'; $r.Theme = '...'
+        $r.Running = 'Checking...'; $r.Theme = 'Checking...'
         $script:Rows.Add($r)
     }
     $envNote = if ($script:Stack.Master) { "$(Split-Path -Parent $envPath) is a master folder (Env_* templates, no .env)" } elseif ($envDoc.Existed) { "variables from $envPath" } else { "no .env yet at $envPath" }
@@ -3010,7 +3012,7 @@ function Start-StateRead {
                     if (-not $latest.ContainsKey($s.App)) { $latest[$s.App] = Get-LatestHotioScript $s.App $D.Catalogue }
                     $same = Compare-ScriptText ([IO.File]::ReadAllBytes($p)) $latest[$s.App]
                     $res.State = if ($same) { 'same' } else { 'newer' }
-                    $res.Tip = if ($same) { "$p is the same as theme.park's newest script." } else { "theme.park has a newer $($s.App) script than $p." }
+                    $res.Tip = if ($same) { "$p is the same as theme.park's newest $($s.App) script." } else { "theme.park's GitHub has a newer $($s.App) script than $p. Click Update scripts to get it (your copy is backed up first)." }
                     $res.Latest = $latest[$s.App]; $res.Path = $p
                 } catch { $res.State = 'unknown'; $res.Tip = $_.Exception.Message }
             }
@@ -3023,10 +3025,10 @@ function Start-StateRead {
         $script:StateResult = $R
         foreach ($row in $script:Rows) {
             if ($row.IsJellyfin) {
-                if ($R.JellyfinError) { $row.Running = 'no answer'; $row.RunTone = 'Warn'; $row.Theme = '?'; $row.ThemeTip = "Jellyfin didn't answer: $($R.JellyfinError)" }
+                if ($R.JellyfinError) { $row.Running = 'Not reachable'; $row.RunTip = "Jellyfin didn't answer at $($script:Settings.JellyfinUrl)."; $row.RunTone = 'Warn'; $row.Theme = '?'; $row.ThemeTip = "Jellyfin didn't answer: $($R.JellyfinError)" }
                 else {
                     $t = Get-CssTheme $R.Jellyfin
-                    $row.Running = 'answers'; $row.RunTone = 'Good'
+                    $row.Running = 'Reachable'; $row.RunTip = "Jellyfin answered at $($script:Settings.JellyfinUrl)."; $row.RunTone = 'Good'
                     $row.Theme = if ($t.Theme) { $t.Theme } else { 'none' }
                     $row.ThemeTip = if ($t.Theme) { "Jellyfin's custom CSS uses theme.park's $($t.Theme) theme." } else { "Jellyfin's custom CSS has no theme.park theme yet." }
                     $look = if ($t.Theme) { Get-Look $t.Theme } else { $null }
@@ -3034,20 +3036,20 @@ function Start-StateRead {
                 }
                 continue
             }
-            if ($null -eq $R.States) { $row.Running = '?'; $row.RunTone = 'Soft' }
-            elseif ($R.States.ContainsKey($row.Name)) { $row.Running = $R.States[$row.Name]; $row.RunTone = $(if ($row.Running -eq 'running') { 'Good' } else { 'Warn' }) }
-            else { $row.Running = 'not made'; $row.RunTone = 'Warn' }
+            if ($null -eq $R.States) { $row.Running = 'Unknown'; $row.RunTip = $(if ($script:Settings.Project) { "$(Get-DockerLabel $script:DockerHost) couldn't be asked. Settings > Docker on > Test." } else { 'Set the project name in Settings to see which apps are running.' }); $row.RunTone = 'Soft' }
+            elseif ($R.States.ContainsKey($row.Name)) { $st = [string]$R.States[$row.Name]; $row.Running = $(if ($st) { $st.Substring(0, 1).ToUpperInvariant() + $st.Substring(1) } else { 'Unknown' }); $row.RunTip = "$(Get-DockerLabel $script:DockerHost) says the container is $st."; $row.RunTone = $(if ($st -eq 'running') { 'Good' } else { 'Warn' }) }
+            else { $row.Running = 'No container'; $row.RunTip = "$(Get-DockerLabel $script:DockerHost) has no container for $($row.Name) in the project ""$($script:Settings.Project)"". It's in the compose file but isn't set up or running. Recreate leaves it out."; $row.RunTone = 'Warn' }
             if ($R.Scripts.ContainsKey($row.Name)) {
                 $s = $R.Scripts[$row.Name]
                 $row.ScriptState = $s.State; $row.ScriptTip = $s.Tip
                 switch ($s.State) {
-                    'same' { $row.Script = 'Up to date'; $row.ScriptTone = 'Good' }
-                    'newer' { $row.Script = 'Newer version'; $row.ScriptTone = 'Warn' }
-                    'missing' { $row.Script = 'Not found'; $row.ScriptTone = 'Warn' }
-                    'remote' { $row.Script = 'Not on this PC'; $row.ScriptTone = 'Soft' }
-                    default { $row.Script = "Couldn't check"; $row.ScriptTone = 'Soft' }
+                    'same' { $row.Script = 'Script up to date'; $row.ScriptTone = 'Good' }
+                    'newer' { $row.Script = 'Script update available'; $row.ScriptTone = 'Warn' }
+                    'missing' { $row.Script = 'Script file missing'; $row.ScriptTone = 'Warn' }
+                    'remote' { $row.Script = 'Script folder unknown'; $row.ScriptTone = 'Soft' }
+                    default { $row.Script = "Couldn't check script"; $row.ScriptTone = 'Soft' }
                 }
-            } elseif ($row.Target.Kind -eq 'hotio') { $row.Script = '?'; $row.ScriptTip = 'This app has no 98-themepark volume.' }
+            } elseif ($row.Target.Kind -eq 'hotio') { $row.Script = 'No script mounted'; $row.ScriptTip = 'This hotio app has no volume onto /etc/cont-init.d/98-themepark, so theme.park''s script isn''t loaded.' }
         }
         $msg = @()
         if ($R.DockerError) { $msg += "Docker: $($R.DockerError)" } elseif (-not $script:Settings.Project) { $msg += 'Set the project name in Settings to see which apps are running.' }
@@ -3055,7 +3057,7 @@ function Start-StateRead {
         $dupes = @($script:Stack.Themed | Where-Object { @($_.Duplicates).Count })
         if ($dupes.Count) { $msg += "$(($dupes | ForEach-Object { "$($_.Name) has $(@($_.Duplicates) -join ', ') twice" }) -join '; '): Docker uses only the last one (hover over How)." }
         $newer = @($R.Scripts.Values | Where-Object { $_.State -eq 'newer' }).Count
-        if ($newer) { $msg += "$(Get-Plural $newer 'hotio script has' 'hotio scripts have') a newer version: Update scripts." }
+        if ($newer) { $msg += "$(Get-Plural $newer 'hotio script has' 'hotio scripts have') an update available: click Update scripts." }
         Set-Status $(if ($msg) { $msg -join '  ' } else { "Read $(Get-Plural $script:Rows.Count 'app' 'apps')." }) $(if ($R.DockerError -or $R.JellyfinError) { 'Warn' } else { 'Soft' })
         Update-Gallery
         Update-Buttons
@@ -3456,7 +3458,7 @@ function Invoke-UpdateScripts {
 function Invoke-Latest {
     $names = @($script:Rows | Where-Object { $_.Ticked -and -not $_.IsJellyfin } | ForEach-Object { $_.Name })
     if (-not $names.Count -or -not $script:Stack) { return }
-    [void](Request-Recreate $names "Recreating gets theme.park's newest files: linuxserver mods download the newest theme.park mod when the container starts, and hotio containers run their 98-themepark script again (Update scripts first if any say Newer version).")
+    [void](Request-Recreate $names "Recreating gets theme.park's newest files: linuxserver mods download the newest theme.park mod when the container starts, and hotio containers run their 98-themepark script again (Update scripts first if any say Script update available).")
 }
 
 function Invoke-Undo {

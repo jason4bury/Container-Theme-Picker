@@ -116,9 +116,9 @@ $script:TestTimer.Add_Tick({
                     Assert-Test 'list: 6 themed apps + Jellyfin (whoami left out)' ($script:Rows.Count -eq 7) (($script:Rows | ForEach-Object { $_.Name }) -join ',')
                     Assert-Test 'radarr nord, sonarr own dracula' ((Get-Row 'radarr').Theme -eq 'nord' -and (Get-Row 'sonarr').Theme -eq 'dracula  (own)') "$((Get-Row 'radarr').Theme) / $((Get-Row 'sonarr').Theme)"
                     Assert-Test 'how: hotio and linuxserver mod' ((Get-Row 'radarr').How -eq 'hotio script' -and (Get-Row 'lidarr').How -eq 'linuxserver mod')
-                    Assert-Test 'running from (pretend) Docker' ((Get-Row 'radarr').Running -eq 'running' -and (Get-Row 'tautulli').Running -eq 'exited') "$((Get-Row 'radarr').Running) / status: $($ui.TxtStatus.Text)"
+                    Assert-Test 'running from (pretend) Docker' ((Get-Row 'radarr').Running -eq 'Running' -and (Get-Row 'tautulli').Running -eq 'Exited' -and (Get-Row 'radarr').RunTip -like '*says the container is running.') "$((Get-Row 'radarr').Running) / status: $($ui.TxtStatus.Text)"
                     Assert-Test 'Jellyfin row: no theme yet' ((Get-Row 'Jellyfin').Theme -eq 'none') (Get-Row 'Jellyfin').Theme
-                    Assert-Test 'hotio scripts: newer version (the demo ones are old)' ((Get-Row 'radarr').Script -eq 'Newer version') (Get-Row 'radarr').Script
+                    Assert-Test 'hotio scripts: newer version (the demo ones are old)' ((Get-Row 'radarr').Script -eq 'Script update available') (Get-Row 'radarr').Script
                     Assert-Test 'a theme is picked to start with' ($script:Pick -eq 'nord') $script:Pick
                     Save-Shot $script:Window 'main-window'
                     $ui.TxtSearch.Text = 'catppuccin'
@@ -190,12 +190,12 @@ $script:TestTimer.Add_Tick({
                     $sp = Join-Path (Split-Path -Parent $script:Settings.ComposeFile) 'themes\hotio\98-themepark-radarr'
                     $txt = [IO.File]::ReadAllText($sp)
                     Assert-Test 'scripts: radarr script is theme.park''s newest (LF kept)' ($txt -match 'TP_HOTIO' -and $txt -notmatch "`r`n")
-                    Assert-Test 'scripts: now up to date' ((Get-Row 'radarr').Script -eq 'Up to date') (Get-Row 'radarr').Script
+                    Assert-Test 'scripts: now up to date' ((Get-Row 'radarr').Script -eq 'Script up to date') (Get-Row 'radarr').Script
                     Invoke-Click $ui.BtnUndo
                     $script:T.Step = 7
                 }
                 7 {
-                    Assert-Test 'undo: scripts back to the old ones' ((Get-Row 'radarr').Script -eq 'Newer version') (Get-Row 'radarr').Script
+                    Assert-Test 'undo: scripts back to the old ones' ((Get-Row 'radarr').Script -eq 'Script update available') (Get-Row 'radarr').Script
                     Invoke-Click $ui.BtnUndo
                     $script:T.Step = 8
                 }
